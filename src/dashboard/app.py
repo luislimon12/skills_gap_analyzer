@@ -36,6 +36,7 @@ from src.dashboard.utils import (  # noqa: E402
 from src.db.resumes_repo import save_analysis  # noqa: E402
 from src.pipeline.geography import normalize_geography  # noqa: E402
 from src.scoring.analyze import analyze_role  # noqa: E402
+from src.scoring.job_level import LEVEL_LABELS, LEVELS, UNKNOWN  # noqa: E402
 from src.scoring.onet_baseline import occupation_choices, occupation_codes_for_role, onet_baseline  # noqa: E402
 from src.scoring.phrase_discovery import (  # noqa: E402
     PHRASE_DISCOVERY_CACHE_VERSION,
@@ -258,6 +259,20 @@ if selected_region != "All provinces/states":
         postings = [p for p in postings if not p.get("region")]
     else:
         postings = [p for p in postings if p.get("region") == selected_region]
+level_counts = {level: sum(p.get("job_level") == level for p in postings) for level in (*LEVELS, UNKNOWN)}
+level_options = ["All levels"] + [level for level in (*LEVELS, UNKNOWN) if level_counts[level]]
+selected_level = st.selectbox(
+    "Job level",
+    level_options,
+    key=f"posting_level_{role}",
+    format_func=lambda level: (
+        level if level == "All levels" else f"{LEVEL_LABELS[level]} ({level_counts[level]})"
+    ),
+    help="Read from the job title first, then from years-of-experience wording in the posting. "
+         "Postings with no clear signal are Unknown.",
+)
+if selected_level != "All levels":
+    postings = [p for p in postings if p.get("job_level") == selected_level]
 
 market_rows = role_market_stats(role, engine)
 market = None
@@ -276,7 +291,7 @@ has_country_salaries = any(summary is not None for summary in country_salaries.v
 
 st.subheader(f"Job market sample: {role}")
 if len(postings) != all_postings_count:
-    st.caption(f"Showing {len(postings)} of {all_postings_count} postings after location filters.")
+    st.caption(f"Showing {len(postings)} of {all_postings_count} postings after location and level filters.")
 sample_col, live_col, salary_col, mean_col = st.columns(4)
 sample_col.metric("Postings in the sample", len(postings))
 live_col.metric(
@@ -360,6 +375,7 @@ with st.expander(f"Browse the {len(postings)} listed postings"):
                  or (posting.get("country") or "Unknown") == selected_country)
             and (selected_region == "All provinces/states"
                  or (posting.get("region") or "Unknown") == selected_region)
+            and selected_level in ("All levels", posting.get("job_level"))
         ]
     if not browse:
         st.caption("Nothing to show yet.")
@@ -368,6 +384,7 @@ with st.expander(f"Browse the {len(postings)} listed postings"):
             pd.DataFrame(
                 {
                     "Title": posting["title"],
+                    "Level": LEVEL_LABELS.get(posting.get("job_level"), "Unknown"),
                     "Status": "No longer listed" if posting.get("no_longer_listed") else "Listed",
                     "Company": posting["company"],
                     "Location": posting["location"],
@@ -457,7 +474,7 @@ if selected_view == "Posting-based skills":
         # are a new analysis (and get saved again).
         analysis_key = (
             resume_record["id"] if resume_record else "", role, selected_country, selected_region,
-            postings_fingerprint(postings),
+            selected_level, postings_fingerprint(postings),
         )
         seen_analyses = st.session_state.setdefault("analysis_keys", set())
         if resume_text and analysis_key not in seen_analyses:
@@ -547,6 +564,7 @@ if selected_view == "Posting-based skills":
                     "exclude": exclude_snapshot,
                     "country": selected_country,
                     "region": selected_region,
+                    "level": selected_level,
                     "results": matching_postings,
                 }
 
@@ -559,6 +577,7 @@ if selected_view == "Posting-based skills":
                     or current_exclude != search_state["exclude"]
                     or selected_country != search_state.get("country", "All countries")
                     or selected_region != search_state.get("region", "All provinces/states")
+                    or selected_level != search_state.get("level", "All levels")
                 ):
                     st.info(
                         "Your skill selections changed. Click **Refresh matching postings** "

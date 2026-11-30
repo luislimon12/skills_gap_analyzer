@@ -1,0 +1,83 @@
+"""Job level (intern / junior / mid / senior) mined from posting titles and descriptions."""
+
+import pytest
+
+from src.db.jobs_repo import load_jobs_for_role
+from src.scoring.job_level import classify_level, level_from_years
+from tests.helpers import make_job, upsert
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Data Analyst Intern", "intern"),
+        ("Summer Co-op Student - Data", "intern"),
+        ("Business Intelligence Internship (Fall 2026)", "intern"),
+        ("Junior Data Analyst", "junior"),
+        ("Jr. Data Scientist", "junior"),
+        ("Data Analyst I", "junior"),
+        ("Data Analyst I - Remote", "junior"),
+        ("Entry Level Business Analyst", "junior"),
+        ("New Grad Software Engineer", "junior"),
+        ("Associate Data Scientist", "junior"),
+        ("Data Analyst II", "mid"),
+        ("Intermediate Data Engineer", "mid"),
+        ("Mid-Level Data Analyst", "mid"),
+        ("Senior Data Analyst", "senior"),
+        ("Sr Data Engineer", "senior"),
+        ("Lead Data Scientist", "senior"),
+        ("Team Lead, Business Intelligence", "senior"),
+        ("Principal Data Engineer", "senior"),
+        ("Data Analyst III", "senior"),
+        ("Analytics Manager", "senior"),
+        ("Staff Software Engineer", "senior"),
+        ("Data Analyst - Senior", "senior"),
+        # Seniority words that are not about seniority.
+        ("Senior Care Aide", "unknown"),
+        ("Lead Generation Specialist", "unknown"),
+        ("Staff Accountant", "unknown"),
+        ("Data Analyst - Student Services", "unknown"),
+        ("Data Analyst", "unknown"),
+        ("Power BI Developer", "unknown"),
+    ],
+)
+def test_job_level_comes_from_the_title(title, expected):
+    assert classify_level(title) == expected
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("Requires 3+ years of experience with SQL.", "mid"),
+        ("Minimum of 5 years of hands-on experience.", "senior"),
+        ("0-2 years experience in analytics.", "junior"),
+        ("2 to 4 years of relevant work experience.", "junior"),
+        ("We have served clients for 25 years. 7+ years of professional experience.", "senior"),
+        ("This is an entry-level role for new grads.", "junior"),
+        ("Open to students currently enrolled in a degree.", "intern"),
+        ("Founded 10 years ago, we value experience.", "unknown"),
+        ("Strong SQL and Python skills.", "unknown"),
+        (None, "unknown"),
+    ],
+)
+def test_job_level_falls_back_to_experience_wording(description, expected):
+    assert classify_level("Data Analyst", description) == expected
+
+
+def test_title_wins_over_description_and_years_map_to_levels():
+    assert classify_level("Senior Data Analyst", "1+ years of experience") == "senior"
+    assert classify_level(None, None) == "unknown"
+    assert [level_from_years(y) for y in (0, 2, 3, 4, 5, 10)] == [
+        "junior", "junior", "mid", "mid", "senior", "senior"]
+
+
+def test_stored_postings_carry_their_job_level(engine):
+    upsert(engine, [
+        make_job(1, title="Junior Data Analyst"),
+        make_job(2, title="Data Analyst", description="Requirements: 6+ years of SQL experience."),
+        make_job(3, title="Data Analyst"),
+    ])
+    with engine.connect() as conn:
+        postings = load_jobs_for_role(conn, "Data Analyst")
+    assert {p["source_id"]: p["job_level"] for p in postings} == {
+        "1": "junior", "2": "senior", "3": "unknown"}
