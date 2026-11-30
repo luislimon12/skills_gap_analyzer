@@ -1,4 +1,9 @@
-"""Job level (intern / junior / mid / senior) mined from posting titles and descriptions."""
+"""Job level (intern / junior / mid / senior) mined from posting titles and descriptions.
+
+Covers: title cues, trap titles where a seniority word is not about seniority, the
+years-of-experience fallback in descriptions, title-over-description priority, and that
+postings loaded from the database carry the level.
+"""
 
 import pytest
 
@@ -42,6 +47,7 @@ from tests.helpers import make_job, upsert
     ],
 )
 def test_job_level_comes_from_the_title(title, expected):
+    # No description is passed, so only the title rules can decide.
     assert classify_level(title) == expected
 
 
@@ -61,6 +67,7 @@ def test_job_level_comes_from_the_title(title, expected):
     ],
 )
 def test_job_level_falls_back_to_experience_wording(description, expected):
+    # "Data Analyst" has no seniority signal, so the description decides.
     assert classify_level("Data Analyst", description) == expected
 
 
@@ -72,6 +79,7 @@ def test_title_wins_over_description_and_years_map_to_levels():
 
 
 def test_stored_postings_carry_their_job_level(engine):
+    # Round trip through the real upsert/load code: job_level is added by _posting_dict().
     upsert(engine, [
         make_job(1, title="Junior Data Analyst"),
         make_job(2, title="Data Analyst", description="Requirements: 6+ years of SQL experience."),

@@ -259,6 +259,10 @@ if selected_region != "All provinces/states":
         postings = [p for p in postings if not p.get("region")]
     else:
         postings = [p for p in postings if p.get("region") == selected_region]
+# Job level filter (intern / junior / mid / senior / unknown), applied after the location
+# filters above. Each posting's "job_level" is set by src/scoring/job_level.classify_level()
+# when it is loaded from the database. Only levels present in the current sample are offered,
+# each with its count, e.g. ["All levels", "Junior / entry (2)", "Senior / lead (5)", "Unknown (3)"].
 level_counts = {level: sum(p.get("job_level") == level for p in postings) for level in (*LEVELS, UNKNOWN)}
 level_options = ["All levels"] + [level for level in (*LEVELS, UNKNOWN) if level_counts[level]]
 selected_level = st.selectbox(
@@ -272,6 +276,8 @@ selected_level = st.selectbox(
          "Postings with no clear signal are Unknown.",
 )
 if selected_level != "All levels":
+    # Everything below (metrics, demand, GapScore, FitScore, charts) uses this filtered list,
+    # so picking "Senior / lead" re-scores the resume against senior postings only.
     postings = [p for p in postings if p.get("job_level") == selected_level]
 
 market_rows = role_market_stats(role, engine)
@@ -375,6 +381,7 @@ with st.expander(f"Browse the {len(postings)} listed postings"):
                  or (posting.get("country") or "Unknown") == selected_country)
             and (selected_region == "All provinces/states"
                  or (posting.get("region") or "Unknown") == selected_region)
+            # Unlisted postings follow the same level filter as the listed ones.
             and selected_level in ("All levels", posting.get("job_level"))
         ]
     if not browse:
@@ -384,6 +391,7 @@ with st.expander(f"Browse the {len(postings)} listed postings"):
             pd.DataFrame(
                 {
                     "Title": posting["title"],
+                    # e.g. "Senior / lead"; see LEVEL_LABELS in src/scoring/job_level.py.
                     "Level": LEVEL_LABELS.get(posting.get("job_level"), "Unknown"),
                     "Status": "No longer listed" if posting.get("no_longer_listed") else "Listed",
                     "Company": posting["company"],
@@ -474,7 +482,8 @@ if selected_view == "Posting-based skills":
         # are a new analysis (and get saved again).
         analysis_key = (
             resume_record["id"] if resume_record else "", role, selected_country, selected_region,
-            selected_level, postings_fingerprint(postings),
+            selected_level,  # a different level filter is a different analysis
+            postings_fingerprint(postings),
         )
         seen_analyses = st.session_state.setdefault("analysis_keys", set())
         if resume_text and analysis_key not in seen_analyses:
@@ -564,7 +573,7 @@ if selected_view == "Posting-based skills":
                     "exclude": exclude_snapshot,
                     "country": selected_country,
                     "region": selected_region,
-                    "level": selected_level,
+                    "level": selected_level,  # remembered so a level change prompts a refresh
                     "results": matching_postings,
                 }
 

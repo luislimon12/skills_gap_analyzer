@@ -217,6 +217,8 @@ def test_privacy_policy_page_explains_retention_and_deletion():
 
 
 def test_job_level_filter_narrows_the_analysed_sample(engine, app_database):
+    """The Job level filter lists only levels present (with counts) and re-scores on the subset."""
+    # Expected levels: junior, senior, senior, unknown (a plain title with no experience wording).
     titles = ["Junior Data Analyst", "Senior Data Analyst", "Senior Data Analyst", "Data Analyst"]
     upsert(engine, [
         make_job(i, title=title, description="Requirements:\nPython and SQL.",
@@ -226,7 +228,7 @@ def test_job_level_filter_narrows_the_analysed_sample(engine, app_database):
     app = AppTest.from_file(APP, default_timeout=120).run()
     level = next(box for box in app.selectbox if box.label == "Job level")
     assert level.options == ["All levels", "Junior / entry (1)", "Senior / lead (2)", "Unknown (1)"]
-    level.select("senior").run()
+    level.select("senior").run()  # options are level keys; the counts are display labels only
     assert not app.exception
     metrics = {metric.label: metric.value for metric in app.metric}
     assert metrics["Postings in the sample"] == "2"

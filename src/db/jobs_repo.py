@@ -234,6 +234,9 @@ def _posting_dict(row) -> dict:
         "full_text": row["description"],
         "is_truncated": bool(row["description_is_truncated"]),
         "requirement_level": None,
+        # Seniority mined from the title, then the description excerpt:
+        # "intern" | "junior" | "mid" | "senior" | "unknown". Computed on read, so it needs no
+        # database column or migration and improves for old rows whenever the rules improve.
         "job_level": classify_level(row["title"], row["description"]),
         "salary_min": row["salary_min"],
         "salary_max": row["salary_max"],
