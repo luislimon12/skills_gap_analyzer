@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection
 
 from src.db.engine import utcnow
 from src.db.schema import job_queries, jobs, market_stats
+from src.scoring.job_level import classify_level
 from src.sources.base import Job
 
 log = logging.getLogger(__name__)
@@ -233,6 +234,10 @@ def _posting_dict(row) -> dict:
         "full_text": row["description"],
         "is_truncated": bool(row["description_is_truncated"]),
         "requirement_level": None,
+        # Seniority mined from the title, then the description excerpt:
+        # "intern" | "junior" | "mid" | "senior" | "unknown". Computed on read, so it needs no
+        # database column or migration and improves for old rows whenever the rules improve.
+        "job_level": classify_level(row["title"], row["description"]),
         "salary_min": row["salary_min"],
         "salary_max": row["salary_max"],
         "salary_is_predicted": bool(row["salary_is_predicted"]),
