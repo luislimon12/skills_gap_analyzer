@@ -124,8 +124,9 @@ _TITLE_PATTERNS = [
         )\b
         # A final "I" or "1" (checked on the title with any " - Remote" suffix removed):
         # "Data Analyst I", "Analyst 1". It must be at the very end so the "I" in
-        # "BI Developer" or "I.T. Support" does not count.
-        | \b(?:i|1)\s*$
+        # "BI Developer" or "I.T. Support" does not count. A comma also ends it ("Data
+        # Analyst I, Finance"), unless it is a thousands separator ("1,000").
+        | \b(?:i|1)\s*(?:$|,(?!\d))
         | \blevel\s*1\b           # "Analyst Level 1"
         """,
     ),
@@ -138,7 +139,8 @@ _TITLE_PATTERNS = [
           | mid                   # "Mid Data Analyst"
           | experienced           # "Experienced Data Analyst"
         )\b
-        | \b(?:ii|2)\s*$          # a final "II" or "2": "Data Analyst II", "Analyst 2"
+        # A final "II" or "2", or one before a comma: "Data Analyst II", "Analyst II, Finance".
+        | \b(?:ii|2)\s*(?:$|,(?!\d))
         | \blevel\s*2\b           # "Analyst Level 2"
         """,
     ),
@@ -162,17 +164,21 @@ _TITLE_SUFFIX_SPLIT = re.compile(r"\s+[-–|(/]\s*")
 #   "2 to 4 years experience"                   -> 2
 #   "Minimum of 5 years of hands-on experience" -> 5
 #   "at least 7 yrs of professional experience" -> 7
+#   "1.5 years of experience"                   -> 1  (the decimal part is ignored)
+#   "5 years' experience"                       -> 5
 #   "We have served clients for 25 years."      -> no match ("experience" must follow)
 #   "Founded 10 years ago, we value experience" -> no match (more than 4 words in between,
 #                                                  and the comma breaks the word chain)
 _YEARS_RE = re.compile(
     r"""
     (?:minimum\s+(?:of\s+)? | at\s+least\s+)?   # optional "minimum (of)" / "at least"
-    (\d{1,2})                                   # group 1: the (minimum) number of years
+    (?<!\d)(?<!\d\.)                            # not inside a number: skip the "5" of "1.5"
+    (\d{1,2})(?:\.\d+)?                         # group 1: the (minimum) number of years
     \s*(?:\+|-|–|to)?\s*                        # optional "+", "-", "–" or "to" (ranges)
-    (\d{1,2})?                                  # group 2: optional upper bound of a range (unused)
+    (?:(\d{1,2})(?:\.\d+)?)?                    # group 2: optional upper bound of a range (unused)
     \s*\+?\s*                                   # optional "+" after a range: "3-5+ years"
     (?:years?|yrs?)\b                           # "year", "years", "yr", "yrs"
+    (?:['’]s?)?                                 # optional possessive: "years'", "year's"
     (?:\s+of)?                                  # optional "of"
     (?:\s+[\w-]+){0,4}?                         # up to 4 words in between: "of relevant work",
                                                 #   "of hands-on", "of professional"
