@@ -10,7 +10,17 @@ from sqlalchemy.exc import IntegrityError
 from src.db import jobs_repo, resumes_repo
 from src.db.migrate import upgrade
 from src.db.schema import analyses, jobs, metadata, resume_deletions, resumes
-from tests.helpers import T0, job_id, make_job, statuses, upsert
+from tests.helpers import T0, job_id, make_job, require_test_database, statuses, upsert
+
+
+@pytest.mark.parametrize("name", ["skills_gap", "postgres", "test_skills_gap", ""])
+def test_tests_refuse_to_erase_a_database_not_named_test(name):
+    with pytest.raises(RuntimeError, match="Refusing to erase"):
+        require_test_database(name)
+
+
+def test_tests_accept_a_database_named_test():
+    require_test_database("skills_gap_test")
 
 
 def count_jobs(engine):
