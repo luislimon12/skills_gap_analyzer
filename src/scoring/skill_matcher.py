@@ -281,6 +281,8 @@ def match_skills(
     taxonomy_path: str | Path | None = None,
 ) -> list[str]:
     """Return canonical taxonomy names found in text, independent of casing."""
+    if not isinstance(text, str):
+        raise TypeError(f"match_skills needs a string, got {type(text).__name__}")
     return [skill.name for skill in SkillMatcher(taxonomy_path).match(text)]
 
 
