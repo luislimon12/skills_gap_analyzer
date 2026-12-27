@@ -33,7 +33,7 @@ DEFAULTS: dict = {
     },
     "backfill": {"max_days_old": 90, "max_pages_per_slice": 20, "rescan_interval_hours": 24},
     "incremental": {"interval_hours": 1, "max_pages": 2},
-    "lifecycle": {"stale_days_before_closed": 3},
+    "lifecycle": {"stale_days_before_closed": 3, "max_unseen_days": 14, "delete_closed_after_days": 30},
     "link_check": {"enabled": True, "daily_cap": 100, "timeout_seconds": 10, "delay_seconds": 1},
     "retry": {"attempts": 3, "backoff_seconds": 2},
     "raw_responses": {"keep": True, "retention_days": 7, "dir": "data/raw/api"},
@@ -87,6 +87,10 @@ def validate_config(config: dict) -> dict:
     for name, value in numbers.items():
         _require(isinstance(value, int) and not isinstance(value, bool) and value > 0,
                  f"'{name}' must be a positive whole number")
+    for name in ("max_unseen_days", "delete_closed_after_days"):
+        value = config["lifecycle"].get(name)
+        _require(isinstance(value, int) and not isinstance(value, bool) and value >= 0,
+                 f"'lifecycle.{name}' must be a whole number (0 turns it off)")
     for name in ("safety_margin", "backfill_share"):
         value = config["quota"].get(name)
         _require(isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1,

@@ -12,15 +12,25 @@ and shows posting-based demand, skill gaps, a fit score, salary context,
 recurring requirements the taxonomy doesn't cover, and an O*NET occupation
 baseline. Resume data is stored as extracted skills only and deleted after 30 days.
 
-**Start here:** [`docs/Skills Gap Analyzer - Complete Guide.md`](<docs/Skills Gap Analyzer - Complete Guide.md>)
-(Obsidian note with process diagrams, tree map, setup, scoring, and maintenance).
-SVG diagrams are in [`docs/diagrams/`](docs/diagrams/).
-Production setup: [`deploy/README.md`](deploy/README.md). Plan progress:
-[`docs/PRODUCTION_PLAN_STATUS.md`](docs/PRODUCTION_PLAN_STATUS.md).
+**Start here:** the [Complete Guide](docs/COMPLETE_GUIDE.md) covers setup, scoring,
+the database, module contracts and maintenance.
 
-See [`docs/sparknotes_main.md`](docs/sparknotes_main.md) for the architecture,
-data flow, and scoring formulas, and [`docs/TEAM_HANDOFF.md`](docs/TEAM_HANDOFF.md)
-for module contracts.
+## Where to find things
+
+| Looking for | Go to |
+|---|---|
+| Start the app | `run.bat` (Windows), `run.command` (macOS), `run.sh` (Linux) |
+| Search terms, countries, request limits | [`config/ingestion.yaml`](config/ingestion.yaml) |
+| Database path, O*NET overrides, privacy contact | [`config/settings.yaml`](config/settings.yaml) |
+| Web page | `src/dashboard/` |
+| Resume reading | `src/resume/` |
+| Skill matching, fit score, skill lists | `src/scoring/`, `src/scoring/taxonomy/` |
+| Job collection and removal of closed postings | `src/worker/`, `src/sources/` |
+| Database tables and queries | `src/db/`, `migrations/` |
+| Helpers shared by the above | `src/common/` |
+| Tests | `tests/` |
+| Hosting, schedules, backups | [`deploy/README.md`](deploy/README.md) |
+| All documentation | [`docs/README.md`](docs/README.md) |
 
 ## How it fits together
 
@@ -80,10 +90,15 @@ in [`config/ingestion.yaml`](config/ingestion.yaml):
 - **Request budget**: the worker stops before the daily, weekly or monthly
   quota is used up. Backfill gets about 70% of the daily quota; the rest is for
   hourly updates and retries. Each run logs where backfill stopped.
-- **Lifecycle**: every fetch updates `last_seen_at`. After each daily full
-  re-scan, unseen jobs become `stale`; after `stale_days_before_closed` days
-  they become `closed`. A capped daily link check closes postings whose URL
-  returns 404/410. Closed jobs that reappear are reactivated and logged.
+- **Lifecycle** (removing postings that no longer exist): every fetch updates
+  `last_seen_at`. A job missed by two full re-scans in a row becomes `stale`,
+  then `closed` (hidden) after `stale_days_before_closed` days. When a search
+  has more results than `max_pages_per_slice`, that applies to the dates the
+  scan reached; older jobs go stale after `max_unseen_days` without being seen,
+  as do jobs of searches removed from the config. A capped daily link check
+  closes postings whose URL returns 404/410, starting with those confirmed
+  longest ago. Closed jobs that reappear are reactivated and logged; the rest
+  are deleted after `delete_closed_after_days`.
 - **Retries**: transient errors are retried with backoff; rejected keys fail the
   run cleanly and send an alert email (if SMTP is configured).
 - **Sources**: every board implements `JobSource.fetch(criteria)` and returns
@@ -94,13 +109,6 @@ in [`config/ingestion.yaml`](config/ingestion.yaml):
 
 Schema changes go through Alembic (`alembic revision -m "..."`, then
 `python -m src.db.migrate`). The worker and the app migrate on start.
-
-### Legacy multi-source pull
-
-`python -m src.pipeline.run_pipeline` still pulls Adzuna, the monthly Canada
-Job Bank CSV, and Greenhouse/Lever boards into the older `postings` table in the
-local SQLite file, for experiments. The web app no longer reads that table, and
-this pull ignores `DATABASE_URL`.
 
 ## What the dashboard shows
 
@@ -182,9 +190,8 @@ occupations for a role, add it under `onet_occupations` in
 - a 0–100 cosine FitScore
 - dated experience months per skill, reported as evidence only (it does not change GapScore)
 
-Adzuna returns description excerpts, and the Canada Job Bank open-data CSV
-does not include full job descriptions, so skills demand from these sources
-may be lower than demand in complete posting text. The dashboard notes the
+Adzuna returns description excerpts, so skills demand may be lower than
+demand in complete posting text. The dashboard notes the
 source limitation and warns when the sample is under 20 postings.
 
 ## Tests
@@ -194,7 +201,7 @@ python -m pytest                                   # SQLite
 TEST_DATABASE_URL=postgresql+psycopg://user:pass@localhost/skills_gap_test python -m pytest   # PostgreSQL
 ```
 
-The suite (90 tests in `tests/`) never calls a real API: `tests/conftest.py`
+The suite (144 tests in `tests/`) never calls a real API: `tests/conftest.py`
 blocks HTTP and removes API keys, and the Adzuna adapter is tested against a
 recorded response. It covers the adapters and fallback rule, deduplication,
 the stale/closed/reactivated lifecycle, the request budget and backfill, retries,
@@ -206,24 +213,16 @@ once on SQLite and once on PostgreSQL 16, matching the Oracle VM setup.
 
 ## Known limits
 
-- Adzuna descriptions are excerpts (see above). Adding Greenhouse/Lever boards
-  in `config_postings.yaml` gives full-text postings for those companies.
-- The Canada Job Bank dataset is monthly, not real-time, and only covers jobs
-  advertised on Job Bank or shared through eligible external contributors; it
-  is not a complete feed of every Canadian vacancy. The CSV omits employer
-  names and full descriptions, so cross-source deduplication against it is
-  intentionally conservative. Adzuna remains a separate live Canada sample.
-- Deduplication first uses a source's stable posting ID or canonical URL.
-  Cross-source fallback matching requires the same normalized title,
-  employer, country/region/location, and nearby posting dates; separate
-  source IDs from the same provider are kept as distinct vacancies.
+- Adzuna descriptions are excerpts (see above).
+- Postings are deduplicated by source and external ID. The same vacancy listed
+  under two different Adzuna IDs counts twice.
 - Required/preferred status is inferred from headings and cue words.
 - O*NET is U.S. data. Its occupations and tools fit Canadian jobs well, but
   provincial licences and certifications come from the curated list, so add
   any that are missing for your region.
 - `title_filter` keeps postings whose title contains every word of the role.
   Use the wording employers use ("AZ Driver", not "AZ Truck Driver"), or set
-  `title_filter: false` in `config_postings.yaml` for broad roles.
+  `title_filter: false` in `config/ingestion.yaml` for broad roles.
 - Two-column PDF resumes can come out interleaved.
 - Results are estimates from a posting sample, not career advice.
 
@@ -240,7 +239,7 @@ DO NOT COMMIT THE KEYS FOR THE LOVE OF GOD
 
 | Role | Owns | Folder |
 |---|---|---|
-| 1: Data Pipeline | Job sources, ingestion worker, job and run database, legacy pull | `src/sources/`, `src/worker/`, `src/db/`, `src/pipeline/` |
+| 1: Data Pipeline | Job sources, ingestion worker, job and run database | `src/sources/`, `src/worker/`, `src/db/`, `src/common/` |
 | 2: Resume Ingestion | PDF/DOCX parsing, upload validation | `src/resume/` |
 | 3: Scoring Engine | Taxonomy matcher, scoring math | `src/scoring/` |
 | 4: Dashboard | Streamlit UI, rate limits, privacy page, wiring it together | `src/dashboard/` |
@@ -254,9 +253,7 @@ source of truth for those exclusions.
 
 ## Data attribution
 
-- Job postings: [Jobs by Adzuna](https://www.adzuna.ca), [Canada Job Bank
-  Open Government dataset](https://open.canada.ca/data/en/dataset/ea639e28-c0fc-48bf-b5dd-b8899bd43072),
-  (legacy pull only).
+- Job postings: [Jobs by Adzuna](https://www.adzuna.ca).
 - This project includes information from the
   [O*NET 30.0 Database](https://www.onetcenter.org/database.html) by the U.S.
   Department of Labor, Employment and Training Administration (USDOL/ETA).

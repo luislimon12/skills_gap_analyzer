@@ -3,7 +3,7 @@ Shared text cleaning used by Role 1 (postings) and Role 2 (resumes).
 
 Everything the skill matcher sees should come out of clean_text(), so both
 sides of the comparison are formatted the same way (see "Formatting &
-normalization" in docs/sparknotes_main.md).
+normalization" in docs/archive/sparknotes_main.md).
 """
 
 import html

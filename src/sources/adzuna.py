@@ -13,8 +13,8 @@ from datetime import date, datetime
 
 import requests
 
+from src.common.geography import normalize_geography
 from src.common.text import clean_text, html_to_text
-from src.pipeline.geography import normalize_geography
 from src.sources.base import FetchResult, Job, JobSource, QuotaExceededError, SearchCriteria, SourceError
 
 API_ROOT = "https://api.adzuna.com/v1/api/jobs"

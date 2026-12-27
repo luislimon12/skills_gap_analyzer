@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.engine import Connection
 
 from src.db.engine import utcnow
@@ -137,6 +137,8 @@ def mark_unseen_stale(
     query: str,
     scan_started_at: datetime,
     previous_scan_started_at: datetime | None = None,
+    horizon: date | None = None,
+    unseen_before: datetime | None = None,
     now: datetime | None = None,
 ) -> int:
     """After a full re-scan of a slice, mark its active jobs that were not seen as stale.
@@ -149,20 +151,51 @@ def mark_unseen_stale(
 
     A job also found by another slice during the scans has a newer
     ``last_seen_at`` and is left alone.
+
+    ``horizon`` is for scans that stopped at the page limit. Results are newest
+    first, so such a scan still lists every job posted after ``horizon``, and a
+    missing one is gone. Older jobs were out of reach: being unseen proves
+    nothing, so they only go stale once last seen before ``unseen_before``.
     """
     now = now or utcnow()
     cutoff = previous_scan_started_at or scan_started_at
     slice_job_ids = select(job_queries.c.job_id).where(
         job_queries.c.country_code == country_code, job_queries.c.query == query
     )
+    conditions = [jobs.c.status == "active", jobs.c.last_seen_at < cutoff, jobs.c.id.in_(slice_job_ids)]
+    if horizon is not None:
+        provably_gone = jobs.c.posted_date > horizon
+        conditions.append(provably_gone if unseen_before is None
+                          else or_(provably_gone, jobs.c.last_seen_at < unseen_before))
+    result = conn.execute(update(jobs).where(*conditions).values(status="stale", stale_since=now))
+    return result.rowcount or 0
+
+
+def mark_untracked_stale(
+    conn: Connection,
+    *,
+    tracked: list[tuple[str, str]],
+    unseen_before: datetime,
+    now: datetime | None = None,
+) -> int:
+    """Mark old jobs stale when no configured (country, query) search covers them any more.
+
+    Nothing re-scans the jobs of a search removed from the config, so without
+    this they would be listed forever.
+    """
+    if not tracked:
+        return 0
+    tracked_job_ids = select(job_queries.c.job_id).where(or_(*(
+        and_(job_queries.c.country_code == country, job_queries.c.query == query) for country, query in tracked
+    )))
     result = conn.execute(
         update(jobs)
         .where(
             jobs.c.status == "active",
-            jobs.c.last_seen_at < cutoff,
-            jobs.c.id.in_(slice_job_ids),
+            jobs.c.last_seen_at < unseen_before,
+            jobs.c.id.not_in(tracked_job_ids),
         )
-        .values(status="stale", stale_since=now)
+        .values(status="stale", stale_since=now or utcnow())
     )
     return result.rowcount or 0
 
@@ -175,6 +208,19 @@ def close_stale_jobs(conn: Connection, *, stale_days: int, now: datetime | None 
         update(jobs)
         .where(jobs.c.status == "stale", jobs.c.stale_since <= cutoff)
         .values(status="closed", closed_at=now, closed_reason="stale")
+    )
+    return result.rowcount or 0
+
+
+def delete_closed_jobs(conn: Connection, *, closed_days: int, now: datetime | None = None) -> int:
+    """Delete jobs closed for at least ``closed_days`` days (their job_queries rows cascade).
+
+    A dead-link job that the source still lists is kept: deleting it would make
+    the next fetch insert it again as a new, active job.
+    """
+    cutoff = (now or utcnow()) - timedelta(days=closed_days)
+    result = conn.execute(
+        delete(jobs).where(jobs.c.status == "closed", jobs.c.closed_at <= cutoff, jobs.c.last_seen_at <= cutoff)
     )
     return result.rowcount or 0
 
@@ -198,10 +244,18 @@ def link_checks_since(conn: Connection, since: datetime) -> int:
 
 
 def jobs_due_for_link_check(conn: Connection, *, limit: int, now: datetime | None = None) -> list[dict]:
-    """Active jobs not checked in the last day, never-checked first."""
+    """Active jobs not checked in the last day, least recently confirmed first.
+
+    A job is confirmed by a search listing it or by a link check. Going by the
+    latest of the two spends the small daily cap on jobs the re-scans don't reach,
+    not on ones a search has just returned.
+    """
     if limit <= 0:
         return []
     now = now or utcnow()
+    last_confirmed = case(
+        (jobs.c.last_checked_at > jobs.c.last_seen_at, jobs.c.last_checked_at), else_=jobs.c.last_seen_at
+    )
     rows = conn.execute(
         select(jobs.c.id, jobs.c.url, jobs.c.source, jobs.c.external_id)
         .where(
@@ -209,7 +263,7 @@ def jobs_due_for_link_check(conn: Connection, *, limit: int, now: datetime | Non
             jobs.c.url != "",
             or_(jobs.c.last_checked_at.is_(None), jobs.c.last_checked_at < now - timedelta(days=1)),
         )
-        .order_by(case((jobs.c.last_checked_at.is_(None), 0), else_=1), jobs.c.last_checked_at, jobs.c.id)
+        .order_by(last_confirmed, jobs.c.id)
         .limit(limit)
     ).mappings().all()
     return [dict(row) for row in rows]
@@ -276,6 +330,16 @@ def job_status_counts(conn: Connection) -> dict[str, int]:
     counts = {status: 0 for status in ("active", "stale", "closed")}
     for status, count in conn.execute(select(jobs.c.status, func.count()).group_by(jobs.c.status)):
         counts[status] = count
+    return counts
+
+
+def closed_reason_counts(conn: Connection) -> dict[str, int]:
+    """Closed jobs by reason: ``stale`` (gone from the searches) or ``link_dead`` (404/410)."""
+    counts = {"stale": 0, "link_dead": 0}
+    for reason, count in conn.execute(
+        select(jobs.c.closed_reason, func.count()).where(jobs.c.status == "closed").group_by(jobs.c.closed_reason)
+    ):
+        counts[reason or "stale"] = counts.get(reason or "stale", 0) + count
     return counts
 
 

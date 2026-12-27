@@ -96,10 +96,13 @@ def cmd_status(_args) -> int:
     now = utcnow()
     with engine.connect() as conn:
         counts = jobs_repo.job_status_counts(conn)
+        reasons = jobs_repo.closed_reason_counts(conn)
         tasks = runs_repo.all_tasks(conn)
         budget = RequestBudget.load(conn, config["quota"], now)
         runs = runs_repo.recent_runs(conn, 10)
     print(f"Jobs: {counts['active']} active, {counts['stale']} stale, {counts['closed']} closed")
+    if counts["closed"]:
+        print(f"  closed because: {reasons['stale']} gone from the searches, {reasons['link_dead']} dead link")
     print(f"Requests today: {budget.used_today} of {budget.daily_limit} allowed "
           f"(backfill {budget.backfill_today} of {budget.backfill_limit}); this month {budget.used_month}")
     done = sum(t["status"] == "complete" for t in tasks)

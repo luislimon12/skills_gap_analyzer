@@ -24,9 +24,9 @@ status: pre-launch
 > - **Any job:** roles are matched to O\*NET occupations through ~**61,000** job titles (tech, healthcare, trades, retail, logistics, office, and more).
 > - **Output:** role fit %, ranked skill gaps with confidence intervals, salary context, recurring requirements the taxonomy misses, and an occupation baseline of tools and technologies.
 > - **Privacy:** resumes are stored as extracted skills only and deleted after 30 days (or on "Delete my resume").
-> - **Quality:** 90 offline tests, run in GitHub Actions on SQLite and PostgreSQL. No API keys or network needed.
+> - **Quality:** 144 offline tests, run in GitHub Actions on SQLite and PostgreSQL. No API keys or network needed.
 
-Related notes: [[TEAM_HANDOFF]] · [[PRODUCTION_PLAN_STATUS]] · [[sparknotes_main]] · [[Job Posting Skills Gap Analyzer - SparkNotes]]
+Related notes: [[PRODUCTION_PLAN_STATUS]] · [[CHANGES_job_level]] · older prototype notes in `docs/archive/`
 
 ---
 
@@ -196,7 +196,9 @@ stateDiagram-v2
 
 - **Stale** means a job was missed by two full re-scans in a row. A single scan can miss a live job because results shift between pages.
 - Stale jobs still appear in results. **Closed** jobs are hidden (the posting browser can show them, labelled "No longer listed").
-- The daily link check only looks at active jobs. A job closed by a dead link stays closed while the feed repeats the same URL.
+- A search with more results than `max_pages_per_slice` is only checked back to the dates its scan reached. Older jobs go stale after `max_unseen_days` unseen.
+- Closed jobs are deleted after `delete_closed_after_days`.
+- The daily link check only looks at active jobs, those confirmed longest ago first. A job closed by a dead link stays closed while the feed repeats the same URL.
 
 ### 1.5 Project tree map
 
@@ -252,12 +254,10 @@ mindmap
         components
         security
         privacy policy page
-      pipeline legacy
-        fetch_postings
-        normalize
-        run_pipeline CLI
       common
         text.py
+        geography
+        titles
     deploy
       systemd timers
       Windows tasks
@@ -267,7 +267,7 @@ mindmap
     migrations
       Alembic versions
     tests
-      90 offline tests
+      144 offline tests
     docs
       this guide
 ```
@@ -300,19 +300,6 @@ flowchart LR
 
 Local development needs none of this: SQLite file, worker run by hand, `python run.py` for the app. See `deploy/README.md` for the full runbook.
 
-> [!tip]- Diagram image files (for slides or viewing outside Obsidian)
-> The diagrams above are live Mermaid. The same diagrams are exported as SVG in `docs/diagrams/`:
-> - [process-flow.svg](diagrams/process-flow.svg)
-> - [worker-cycle.svg](diagrams/worker-cycle.svg)
-> - [session-sequence.svg](diagrams/session-sequence.svg)
-> - [job-lifecycle.svg](diagrams/job-lifecycle.svg)
-> - [project-tree-map.svg](diagrams/project-tree-map.svg)
-> - [deployment.svg](diagrams/deployment.svg)
-> - [db-schema.svg](diagrams/db-schema.svg)
-> - [onet-import.svg](diagrams/onet-import.svg)
->
-> ![[process-flow.svg]]
-
 ### 1.7 Folder tree
 
 ```text
@@ -331,22 +318,21 @@ skills_gap_analyzer/
 ├── deploy/                      # systemd, Windows tasks, PostgreSQL, Cloudflare, backups (see its README)
 ├── migrations/versions/         # Alembic: 0001 production schema, 0002 request log + scan history
 ├── docs/
-│   ├── Skills Gap Analyzer - Complete Guide.md   # this note
+│   ├── README.md                # index of the docs
+│   ├── COMPLETE_GUIDE.md        # this note
 │   ├── PRODUCTION_PLAN_STATUS.md
-│   ├── TEAM_HANDOFF.md
-│   ├── sparknotes_main.md
-│   └── diagrams/                # SVG exports of the diagrams
+│   ├── CHANGES_job_level.md
+│   └── archive/                 # prototype notes and diagrams, out of date
 ├── src/
-│   ├── common/text.py           # clean_text / html_to_text (shared by postings and resumes)
+│   ├── common/                  # text cleaning, country/province lookup, job title filter
 │   ├── sources/                 # JobSource interface, Job record, Adzuna, LoopCV stub, fallback
 │   ├── worker/                  # cycle, budget, link_check, lock, alerts, raw_store, CLI (__main__)
 │   ├── db/                      # engine, schema, jobs_repo, runs_repo, resumes_repo, migrate
 │   ├── resume/                  # upload_validation, parse_resume, extract_sections, experience_dates
 │   ├── scoring/                 # skill_matcher, demand/priority/fit scorers, analyze, onet_baseline,
 │   │                            # phrase_discovery, text_similarity, taxonomy/
-│   ├── dashboard/               # app.py, components/, security.py, utils.py, pages/1_Privacy_Policy.py
-│   └── pipeline/                # LEGACY multi-source pull (Adzuna, Job Bank CSV, Greenhouse, Lever)
-└── tests/                       # test_analysis, test_db, test_sources, test_web, test_worker
+│   └── dashboard/               # app.py, components/, security.py, utils.py, pages/1_Privacy_Policy.py
+└── tests/                       # test_analysis, test_db, test_job_level, test_sources, test_web, test_worker
 ```
 
 ---
@@ -381,7 +367,6 @@ python -m src.worker report --days 1               # failed or partial runs (exi
 python -m src.worker cleanup                       # delete resumes past their deletion date
 python -m src.db.migrate                           # apply Alembic migrations (worker and app also do this on start)
 python -m src.scoring.taxonomy.setup_taxonomy      # rebuild O*NET files (optional)
-python -m src.pipeline.run_pipeline --roles "Registered Nurse" --max-pages 2   # legacy pull, local SQLite only
 python -m pytest                                   # offline test suite
 ```
 
@@ -402,14 +387,16 @@ python -m pytest                                   # offline test suite
 | `sources.adzuna.request_delay_seconds` | `3` | Pause between pages (Adzuna allows about 25 calls a minute) |
 | `sources.loopcv.enabled` | `false` | When on, LoopCV is primary and Adzuna is the fallback |
 | `queries` | 12 roles | Search terms, highest value first. These are also the roles in the dashboard dropdown |
-| `quota.daily_requests` / `weekly_requests` / `monthly_requests` | `250` / `1000` / `2500` | Plan limits. Confirm against your Adzuna plan |
+| `quota.daily_requests` / `weekly_requests` / `monthly_requests` | `48` / `330` / `1500` | Monthly limit confirmed; daily and provisional weekly ceilings pace usage with a 5% safety margin. Confirm the account's weekly limit before scheduling |
 | `quota.safety_margin` | `0.95` | Use at most 95% of each quota |
 | `quota.backfill_share` | `0.70` | Share of the daily quota for backfill and re-scans. The rest is for hourly updates and retries |
 | `backfill.max_days_old` | `90` | Time window of each slice |
-| `backfill.max_pages_per_slice` | `20` | Page depth limit. A slice that hits it never marks jobs stale |
+| `backfill.max_pages_per_slice` | `20` | Page depth limit. A slice that hits it marks missing jobs stale only within the dates it reached |
 | `backfill.rescan_interval_hours` | `24` | Full re-scan per slice (needed to notice removed jobs) |
 | `incremental.interval_hours` / `max_pages` | `1` / `2` | How often finished slices are checked for new postings |
 | `lifecycle.stale_days_before_closed` | `3` | Days a job can stay stale before it is closed |
+| `lifecycle.max_unseen_days` | `14` | Jobs a capped scan can't reach, or of a removed search, go stale after this many days unseen. `0` = never |
+| `lifecycle.delete_closed_after_days` | `30` | Closed jobs are deleted after this many days. `0` = keep them |
 | `link_check.enabled` / `daily_cap` | `true` / `100` | Daily 404/410 check on active jobs |
 | `retry.attempts` / `backoff_seconds` | `3` / `2` | Transient errors retry with 2s, 4s, 8s backoff |
 | `raw_responses.retention_days` | `7` | Raw API responses kept in `data/raw/api/` |
@@ -432,10 +419,6 @@ A **slice** is one country plus one search term. Removing a term from `queries` 
 
 `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`, `DATABASE_URL` (empty means local SQLite), `SECRET_KEY`, `ENCRYPTION_KEY`, optional `LOOPCV_API_KEY`, SMTP alert settings, and backup settings. `.env.example` lists them all.
 
-### `src/pipeline/config_postings.yaml` (legacy pull only)
-
-Adzuna country, pages, `max_days_old`, `where`, `title_filter`, plus `greenhouse_boards` / `lever_boards` for full-text postings. The web app does not read the table this pull writes.
-
 ---
 
 ## 4. Data sources
@@ -446,7 +429,6 @@ Adzuna country, pages, `max_days_old`, `where`, `title_filter`, plus `greenhouse
 | LoopCV | Planned primary source | Adapter stub, off until its API is confirmed | n/a |
 | **O\*NET 30.0** (Technology Skills, Tools Used, Occupation Data, Alternate Titles, Reported Titles) | Technologies, tools, ~61k job titles for all 1,016 occupations | Free download | **CC BY 4.0**, attribution in README and dashboard footer |
 | Curated CSVs | Authoritative skills, aliases, Canadian licences and certs | In repo | Project-owned |
-| Canada Job Bank, Greenhouse, Lever | Legacy pull only | No key | Job Bank CSV has no full descriptions |
 | ~~Lightcast Open Skills~~ | *Replaced* | Needed an approved account | n/a |
 
 > [!quote] Required O\*NET attribution
@@ -495,7 +477,7 @@ R,Programming Languages,R programming|RStudio,R
 - **Boilerplate-safe**: "competitive compensation", "health insurance", "flexible scheduling" are not skills. Avoid such aliases.
 - Curly quotes are normalized.
 - **Speed**: the taxonomy is compiled once per process and patterns are prefiltered by first token.
-- The matcher is regex-based. spaCy is listed in `requirements.txt` but the code does not use it.
+- The matcher is regex-based; it needs no NLP library.
 
 ### 5.4 How O\*NET is imported
 
@@ -663,7 +645,7 @@ erDiagram
 - `api_requests` is written **before** each request is sent. The budget counts it by request time, so a run that crosses midnight charges each request to the right day.
 - `fetch_runs` is the ingestion audit log. `resume_deletions` holds only the random resume ID, never content.
 - Schema changes go through Alembic (`alembic revision -m "..."`, then `python -m src.db.migrate`). `tests/test_db.py` checks that `schema.py` and the migrations match.
-- The legacy pipeline's `postings` and `market_snapshots` tables live in the local SQLite file only and are not part of this schema.
+- An older local SQLite file may still hold unused `postings` and `market_snapshots` tables from the removed prototype pull. Nothing reads them.
 
 ---
 
@@ -692,10 +674,11 @@ erDiagram
 
 ```mermaid
 pie showData
-    title 90 tests by file
+    title 144 tests by file
+    "test_job_level: intern to senior classification" : 53
     "test_worker: cycle, budget, backfill, retries, link check, lock, alerts, CLI" : 30
     "test_db: schema, migrations, job lifecycle, resume retention, encryption" : 20
-    "test_web: dashboard, uploads, rate limits, privacy page" : 17
+    "test_web: dashboard, uploads, rate limits, privacy page, job level filter" : 18
     "test_sources: Adzuna adapter, fallback rule" : 16
     "test_analysis: resume parsing, matcher, scoring, end to end" : 7
 ```
@@ -782,3 +765,4 @@ GitHub Actions runs both on every push.
 | **Completion** | Lightcast replaced by curated (~255) plus O\*NET taxonomy, case-sensitive terms, O\*NET baseline, Adzuna salary and market snapshots, API-key redaction, custom roles, demand chart, CSV export, 83 tests |
 | **All jobs** | `general_skills.csv` (~240 non-tech and Canadian certs), O\*NET for all 1,016 occupations, tools baseline, automatic role to occupation matching (~61k titles), recurring-phrase discovery, plural tolerance, fast token-indexed matcher, 145 tests |
 | **Production (v2)** | Hourly ingestion worker with request budget, backfill, retries, stale/closed lifecycle and link check. `JobSource` adapters (Adzuna live, LoopCV stub, fallback rule). SQLAlchemy + Alembic database (SQLite or PostgreSQL). Dashboard reads the database only (fetch button removed). Resume privacy: file checks, rate limits, skills-only storage, 30-day deletion, privacy page. Deployment runbook, encrypted backups, CI on SQLite and PostgreSQL. Old pipeline tests replaced by 90 new ones. Legacy pipeline kept for experiments |
+| **Cleanup** | Prototype multi-source pull (`src/pipeline/`) and the unused spaCy and statsmodels dependencies removed. Guide moved to `docs/COMPLETE_GUIDE.md`; prototype notes and diagrams moved to `docs/archive/` |

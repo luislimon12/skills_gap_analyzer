@@ -30,26 +30,33 @@ queries:
   - "Early Childhood Educator"
 
 quota:
-  # CONFIRM against your Adzuna plan. The worker never goes over these.
-  daily_requests: 250
-  weekly_requests: 1000
-  monthly_requests: 2500
+  # Monthly limit confirmed from the Adzuna account. Daily and provisional weekly
+  # ceilings spread usage through the month; confirm the account's weekly cap before scheduling.
+  daily_requests: 48
+  weekly_requests: 330
+  monthly_requests: 1500
   safety_margin: 0.95     # use at most 95% of each quota
   backfill_share: 0.70    # backfill + re-scans get 70% of the daily quota; the rest is hourly updates and retries
 
 backfill:
   max_days_old: 90           # time window of each slice
   max_pages_per_slice: 20    # CONFIRM Adzuna's maximum page depth
-  rescan_interval_hours: 24  # full re-scan of each slice (needed to notice removed jobs)
+  rescan_interval_hours: 24  # full re-scan of each slice (needed to notice removed jobs); the quota may stretch this to days
 
 incremental:
   interval_hours: 1          # check each completed slice for new postings this often (budget permitting)
   max_pages: 2
 
 lifecycle:
-  # CONFIRM (section 1): days a job can be missing from re-scans before it is closed.
-  # With one re-scan a day, 3 means "missing from 3 daily re-scans".
+  # CONFIRM (section 1): a job missed by two re-scans in a row becomes stale, and is
+  # hidden (closed) if it stays stale this many days.
   stale_days_before_closed: 3
+  # Searches with more results than max_pages_per_slice can't be re-scanned to the end,
+  # so their older jobs can't be confirmed either way. They go stale after this many days
+  # unseen, as do jobs of searches removed from this file. 0 = never.
+  max_unseen_days: 14
+  # Closed jobs are deleted from the database after this many days. 0 = keep them.
+  delete_closed_after_days: 30
 
 link_check:
   enabled: true
