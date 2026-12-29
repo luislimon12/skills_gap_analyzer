@@ -16,6 +16,7 @@ from src.dashboard.components.show_baseline import render_onet_baseline  # noqa:
 from src.dashboard.components.show_phrases import render_discovered_phrases  # noqa: E402
 from src.dashboard.components.show_gaps import render_demand_chart, render_gap_table  # noqa: E402
 from src.dashboard.components.show_recommendations import render_recommendations  # noqa: E402
+from src.dashboard.components.show_role_comparison import render_role_comparison  # noqa: E402
 from src.dashboard.components.upload_resume import (  # noqa: E402
     STATE_KEY as RESUME_STATE_KEY,
     render_resume_controls,
@@ -41,6 +42,7 @@ from src.scoring.phrase_discovery import (  # noqa: E402
     PHRASE_DISCOVERY_CACHE_VERSION,
     discover_phrases,
 )
+from src.scoring.role_match import compare_roles  # noqa: E402
 from src.scoring.skill_matcher import SkillMatcher  # noqa: E402
 from src.scoring.text_similarity import rank_postings_by_skills, search_postings  # noqa: E402
 from src.worker.config import load_ingestion_config  # noqa: E402
@@ -142,6 +144,13 @@ def cached_skill_postings(
     )
 
 
+@st.cache_data(show_spinner="Comparing your resume with every role...", ttl=3600, max_entries=100)
+def cached_role_comparison(resume_skills: tuple[str, ...], roles: tuple[str, ...], _engine) -> list[dict]:
+    """Load every role's ads and score the resume against them, remembered for an hour."""
+    ads_by_role = {role: load_role_postings(role, _engine) for role in roles}
+    return compare_roles(ads_by_role, set(resume_skills))
+
+
 def money(value: float | None, currency: str = "$") -> str:
     return f"{currency}{value:,.0f}" if value else "n/a"
 
@@ -178,6 +187,7 @@ def clear_resume_caches() -> None:
     cached_analysis.clear()
     cached_phrases.clear()
     cached_skill_postings.clear()
+    cached_role_comparison.clear()
 
 
 tracked_roles = ingestion_config["queries"] or settings["target_roles"]
@@ -442,6 +452,7 @@ selected_view = st.segmented_control(
         "Other recurring requirements",
         "O*NET occupation baseline",
         "Related postings",
+        "Compare all roles",
     ],
     default="Posting-based skills",
     selection_mode="single",
@@ -645,6 +656,14 @@ elif selected_view == "Related postings":
             description = posting.get("full_text") or ""
             if description:
                 st.write(description[:500] + ("…" if len(description) > 500 else ""))
+
+elif selected_view == "Compare all roles":
+    if not resume_text:
+        st.info("Upload your resume to compare roles.")
+    else:
+        render_role_comparison(
+            cached_role_comparison(tuple(resume_skills), tuple(tracked_roles), engine)
+        )
 
 st.divider()
 st.caption(
