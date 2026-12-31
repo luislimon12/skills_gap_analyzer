@@ -54,6 +54,30 @@ def test_worker_uses_the_configured_aliases(engine):
     assert statuses(engine) == {"1": "active"}
 
 
+def test_a_search_term_can_be_limited_to_some_countries(engine):
+    source = FakeSource()
+    config = worker_config(queries=["Data Analyst", "AZ Driver"], query_countries={"az driver": ["ca"]},
+                           sources={"adzuna": {"countries": ["ca", "us"]}})
+    run_cycle(engine, config, source=source, now=T0, sleep=lambda s: None)
+    assert {(c.country, c.query) for c in source.calls} == {
+        ("ca", "Data Analyst"), ("us", "Data Analyst"), ("ca", "AZ Driver"),
+    }
+
+
+def test_shipped_config_searches_az_driver_in_canada_only():
+    config = load_ingestion_config()
+    assert config["query_countries"] == {"AZ Driver": ["ca"]}
+    assert "AZ Driver" in config["queries"]
+
+
+@pytest.mark.parametrize("value", ['"ca"', "[]"])
+def test_query_countries_with_the_wrong_shape_are_reported(tmp_path, value):
+    path = tmp_path / "ingestion.yaml"
+    path.write_text(f'queries: ["AZ Driver"]\nquery_countries:\n  "AZ Driver": {value}\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="query_countries"):
+        load_ingestion_config(path)
+
+
 def test_aliases_with_the_wrong_shape_are_reported(tmp_path):
     path = tmp_path / "ingestion.yaml"
     path.write_text('queries: ["Registered Nurse"]\ntitle_aliases:\n  "Registered Nurse": "RN"\n', encoding="utf-8")

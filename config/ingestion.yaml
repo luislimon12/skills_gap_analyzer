@@ -29,6 +29,11 @@ queries:
   - "Line Cook"
   - "Early Childhood Educator"
 
+# Countries for one search term, instead of sources.adzuna.countries above. Terms not listed
+# here are searched in every country. To widen one, add country codes or delete its line.
+query_countries:
+  "AZ Driver": ["ca"]    # an Ontario licence class; in the US, "AZ" is Arizona
+
 # Other titles that count as the same job. An ad is kept when its title contains every word
 # of the search term or of one of these (plurals and word order don't matter).
 title_aliases:

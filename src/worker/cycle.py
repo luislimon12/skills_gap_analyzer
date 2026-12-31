@@ -156,10 +156,16 @@ class Cycle:
     # ------------------------------------------------------------ helpers
 
     def slices(self) -> list[dict]:
-        """Every (country, search term) pair; earlier terms and countries get higher priority."""
+        """Every (country, search term) pair; earlier terms and countries get higher priority.
+
+        ``query_countries`` in the config replaces the country list for single terms.
+        """
+        only_in = {
+            query.strip().casefold(): codes for query, codes in (self.config.get("query_countries") or {}).items()
+        }
         result = []
         for q_index, query in enumerate(self.config["queries"]):
-            for c_index, country in enumerate(self.countries):
+            for c_index, country in enumerate(only_in.get(query.casefold(), self.countries)):
                 result.append({
                     "country": country, "query": query, "max_days_old": self.window,
                     "priority": q_index * len(self.countries) + c_index,
