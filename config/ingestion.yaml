@@ -6,7 +6,7 @@ sources:
     # Highest-value countries first. CONFIRM your Adzuna plan covers both.
     countries: ["ca", "us"]
     results_per_page: 50          # CONFIRM maximum results per page on your plan
-    title_filter: true            # drop results whose title lacks a word of the search term
+    title_filter: true            # drop results whose title is not the searched job (see title_aliases)
     request_delay_seconds: 3      # Adzuna allows about 25 calls/minute
     timeout_seconds: 15
   loopcv:
@@ -28,6 +28,17 @@ queries:
   - "AZ Driver"
   - "Line Cook"
   - "Early Childhood Educator"
+
+# Other titles that count as the same job. An ad is kept when its title contains every word
+# of the search term or of one of these (plurals and word order don't matter).
+title_aliases:
+  "Software Developer": ["Software Engineer", "Software Development Engineer"]
+  "Registered Nurse": ["RN"]
+  "Personal Support Worker": ["PSW"]
+  "Administrative Assistant": ["Admin Assistant"]
+  "Retail Sales Associate": ["Sales Associate", "Retail Associate"]
+  "Warehouse Associate": ["Warehouse Worker"]
+  "Early Childhood Educator": ["ECE", "RECE"]
 
 quota:
   # CONFIRM against your Adzuna plan. The worker never goes over these.

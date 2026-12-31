@@ -28,7 +28,6 @@ from sqlalchemy.engine import Engine
 
 from src.db import jobs_repo, resumes_repo, runs_repo
 from src.db.engine import as_utc, utcnow
-from src.pipeline.normalize import title_matches_role
 from src.sources import build_source
 from src.sources.base import FetchResult, JobSource, QuotaExceededError, SearchCriteria, SourceError
 from src.worker.alerts import check_disk_space, send_alert
@@ -36,14 +35,23 @@ from src.worker.budget import RequestBudget
 from src.worker.config import project_path
 from src.worker.link_check import run_link_check
 from src.worker.raw_store import prune_raw_responses, save_raw_response
+from src.worker.title_filter import title_fits_role
 
 log = logging.getLogger(__name__)
 
 ORPHAN_GRACE = timedelta(hours=1)
+# The source refused this one search or page; other searches can still work.
+# Rejected keys (401/403) are different: they stop the run.
+REJECTED_REQUEST_STATUSES = {400, 404}
+REJECTED = "Rejected: "
 
 
 class BudgetExhausted(Exception):
     pass
+
+
+def is_rejected_request(error: SourceError) -> bool:
+    return error.permanent and error.status_code in REJECTED_REQUEST_STATUSES
 
 
 @dataclass
@@ -138,6 +146,10 @@ class Cycle:
         self.window = int(config["backfill"].get("max_days_old") or 0) or None
         self.summary = CycleSummary()
         self.incremental_allowance = 0
+        self.title_aliases = {
+            role.strip().casefold(): names for role, names in (config.get("title_aliases") or {}).items()
+        }
+        self.rejected = 0
         raw_cfg = config.get("raw_responses") or {}
         self.raw_dir = project_path(raw_cfg.get("dir", "data/raw/api")) if raw_cfg.get("keep", True) else None
 
@@ -202,7 +214,8 @@ class Cycle:
 
         jobs = result.jobs
         if self.title_filter:
-            jobs = [job for job in jobs if title_matches_role(job.title, task["query"])]
+            aliases = self.title_aliases.get(task["query"].casefold(), ())
+            jobs = [job for job in jobs if title_fits_role(job.title, task["query"], aliases, task["country"])]
         with self.engine.begin() as conn:
             stats = jobs_repo.upsert_jobs(conn, jobs, query=task["query"], country_code=task["country"],
                                           now=self.clock())
@@ -223,6 +236,30 @@ class Cycle:
             except OSError as error:
                 log.warning("Could not archive the raw response (%s); continuing", type(error).__name__)
         return result
+
+    def _note_rejection(self, task: dict, page: int, error: SourceError) -> None:
+        self.rejected += 1
+        self.summary.errors.append(f"{task['country']}:{task['query']} page {page}: {error}")
+        log.warning("Search %s '%s' page %d was rejected; continuing with the next search",
+                    task["country"], task["query"], page)
+
+    def _recently_rejected(self, task: dict) -> bool:
+        """A search rejected on page 1 waits for the re-scan interval, to save requests."""
+        if not (task["last_error"] or "").startswith(REJECTED) or task["last_run_at"] is None:
+            return False
+        interval = timedelta(hours=float(self.config["backfill"].get("rescan_interval_hours", 24)))
+        return self.now - as_utc(task["last_run_at"]) < interval
+
+    def _skip_rejected_slice(self, task: dict, page: int, error: SourceError) -> None:
+        fields = {"last_run_at": self.now, "last_error": f"{REJECTED}{error}"[:500]}
+        if page > 1:
+            fields["last_error"] = str(error)[:500]  # no marker: the next re-scan must not wait
+            # Earlier pages worked, so the source just won't go deeper. End this scan here, but
+            # not as a complete one: the pages it never reached say nothing about removed jobs.
+            fields.update(status="complete", mode="incremental", page=1, scan_started_at=None,
+                          last_full_scan_at=self.now, last_incremental_at=self.now)
+        with self.engine.begin() as conn:
+            runs_repo.update_task(conn, task["id"], **fields)
 
     # -------------------------------------------------------------- steps
 
@@ -264,6 +301,12 @@ class Cycle:
                     log.info("Request budget used up during incremental updates")
                     return
                 except SourceError as error:
+                    if is_rejected_request(error):
+                        # Move on, so this search doesn't use up every hour's allowance.
+                        # The next full re-scan picks up anything missed.
+                        self._note_rejection(task, page, error)
+                        finished = True
+                        break
                     if error.permanent or isinstance(error, QuotaExceededError):
                         raise
                     self.summary.errors.append(f"{task['country']}:{task['query']}: {error}")
@@ -284,6 +327,8 @@ class Cycle:
         with self.engine.begin() as conn:
             tasks = runs_repo.pending_tasks(conn, self.source.name)
         for task in tasks:
+            if self._recently_rejected(task):
+                continue
             scan_started = as_utc(task["scan_started_at"])
             if scan_started is None:
                 scan_started = self.now
@@ -298,6 +343,10 @@ class Cycle:
                     log.info("Backfill budget used up; stopped at %s", self.summary.stopped_at)
                     return
                 except SourceError as error:
+                    if is_rejected_request(error):
+                        self._note_rejection(task, page, error)
+                        self._skip_rejected_slice(task, page, error)
+                        break
                     if error.permanent or isinstance(error, QuotaExceededError):
                         raise
                     self.summary.errors.append(f"{task['country']}:{task['query']} page {page}: {error}")
@@ -363,6 +412,8 @@ class Cycle:
             self.run_backfill()
             s.status = "partial" if s.errors else "success"
             s.error = "; ".join(s.errors)[:2000] or None
+            if self.rejected and not s.sources_used:
+                s.status = "failed"  # nothing worked at all: send the alert
         except QuotaExceededError as error:
             s.status, s.error = "partial", str(error)
         except SourceError as error:
