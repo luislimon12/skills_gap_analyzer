@@ -118,7 +118,7 @@ backfill_tasks = Table(
     Column("priority", Integer, nullable=False, default=100),  # lower = sooner
     Column("page", Integer, nullable=False, default=1),        # next page to fetch
     Column("mode", String(16), nullable=False, default="backfill"),  # backfill|rescan|incremental
-    Column("status", String(16), nullable=False, default="pending"),  # pending|complete|inactive
+    Column("status", String(16), nullable=False, default="pending"),  # pending|complete|inactive|rejected
     Column("scan_started_at", DateTime(timezone=True)),
     # Start of the previous completed full scan. A job is only marked stale when
     # it was missed by two consecutive full scans (results can shift between pages).

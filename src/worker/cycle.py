@@ -121,6 +121,16 @@ def fetch_with_retry(
     raise AssertionError("unreachable")
 
 
+def _stops_the_run(error: SourceError) -> bool:
+    """True when every search would fail too: quota used up, or bad or missing keys.
+
+    A 400/404 is about one search only, so the run skips that search and goes on.
+    """
+    if isinstance(error, QuotaExceededError):
+        return True
+    return error.permanent and error.status_code not in (400, 404)
+
+
 class Cycle:
     def __init__(self, engine: Engine, config: dict, source: JobSource, clock: Callable[[], datetime],
                  sleep=time.sleep):
@@ -264,9 +274,13 @@ class Cycle:
                     log.info("Request budget used up during incremental updates")
                     return
                 except SourceError as error:
-                    if error.permanent or isinstance(error, QuotaExceededError):
+                    if _stops_the_run(error):
                         raise
                     self.summary.errors.append(f"{task['country']}:{task['query']}: {error}")
+                    if error.permanent:  # Adzuna rejected this one search: skip it from now on
+                        with self.engine.begin() as conn:
+                            runs_repo.update_task(conn, task["id"], status="rejected",
+                                                  last_error=str(error)[:500])
                     break
                 if result.page_size < self.per_page or page == max_pages:
                     finished = True
@@ -298,12 +312,13 @@ class Cycle:
                     log.info("Backfill budget used up; stopped at %s", self.summary.stopped_at)
                     return
                 except SourceError as error:
-                    if error.permanent or isinstance(error, QuotaExceededError):
+                    if _stops_the_run(error):
                         raise
                     self.summary.errors.append(f"{task['country']}:{task['query']} page {page}: {error}")
+                    rejected = {"status": "rejected"} if error.permanent else {}
                     with self.engine.begin() as conn:
                         runs_repo.update_task(conn, task["id"], page=page, last_run_at=self.now,
-                                              last_error=str(error)[:500])
+                                              last_error=str(error)[:500], **rejected)
                     break
 
                 short_page = result.page_size < self.per_page

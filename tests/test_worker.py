@@ -251,6 +251,58 @@ def test_rejected_keys_fail_the_run_cleanly_and_send_an_alert(engine, alerts_sen
     assert alerts_sent == ["Worker run failed"]
 
 
+def test_one_rejected_search_is_skipped_and_the_others_still_run(engine, monkeypatch, capsys):
+    class OneBadSearch(FakeSource):
+        def fetch(self, criteria):
+            if criteria.query == "Data Analyst":
+                self.calls.append(criteria)
+                raise SourceError("Adzuna rejected the request for 'Data Analyst' page 1 (HTTP 400).",
+                                  permanent=True, status_code=400)
+            return super().fetch(criteria)
+
+    cook_ads = [[make_job(1, source="fake", title="Line Cook"), make_job(2, source="fake", title="Line Cook")]]
+    source = OneBadSearch({("ca", "Line Cook"): cook_ads})
+    cfg = worker_config(queries=["Data Analyst", "Line Cook"])  # the bad search goes first
+
+    summary = run(engine, source, T0, cfg)
+    assert summary.status == "partial"                  # not "failed": the run kept going
+    assert set(statuses(engine)) == {"1", "2"}          # Line Cook's 2 ads were saved
+    bad = next(t for t in tasks(engine) if t["query"] == "Data Analyst")
+    assert bad["status"] == "rejected" and "HTTP 400" in bad["last_error"]
+
+    source.calls.clear()
+    run(engine, source, T0 + timedelta(days=2), cfg)
+    assert source.calls and all(call.query != "Data Analyst" for call in source.calls)  # no request wasted
+
+    monkeypatch.setattr(worker_cli, "get_engine", lambda: engine)
+    monkeypatch.setattr(worker_cli, "load_ingestion_config", lambda: cfg)
+    assert worker_cli.main(["status"]) == 0
+    assert "REJECTED    ca 'Data Analyst': skipped until the role name is fixed" in capsys.readouterr().out
+
+
+def test_ads_of_a_search_rejected_later_stay_until_the_link_check_closes_them(engine):
+    class RejectedLater(FakeSource):
+        rejecting = False
+
+        def fetch(self, criteria):
+            if self.rejecting:
+                raise SourceError("Adzuna rejected the request for 'Data Analyst' page 1 (HTTP 400).",
+                                  permanent=True, status_code=400)
+            return super().fetch(criteria)
+
+    source = RejectedLater({QUERY: pages_of(3)})
+    run(engine, source, T0)                              # run 1: the search works and saves ad 3
+    source.rejecting = True
+    run(engine, source, T0 + timedelta(days=2))          # run 2: Adzuna now rejects the search
+    assert tasks(engine)[0]["status"] == "rejected"
+    assert statuses(engine) == {"3": "active"}           # the old ad is kept, not wrongly closed
+
+    http = FakeHttp({"https://example.test/3": 404})     # the ad has expired: its link is dead
+    run_link_check(engine, link_cfg(), T0 + timedelta(days=2), session=http, sleep=lambda s: None,
+                   resolver=PUBLIC)
+    assert statuses(engine) == {"3": "closed"}           # the link check still closes it
+
+
 def test_unconfigured_source_fails_without_making_requests(engine):
     class NoKeys(FakeSource):
         def is_configured(self):

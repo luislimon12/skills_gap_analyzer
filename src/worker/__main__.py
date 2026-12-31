@@ -105,7 +105,10 @@ def cmd_status(_args) -> int:
     done = sum(t["status"] == "complete" for t in tasks)
     print(f"Slices: {done} of {len(tasks)} complete")
     for task in tasks:
-        if task["status"] != "complete":
+        if task["status"] == "rejected":
+            print(f"  REJECTED    {task['country']} {task['query']!r}: skipped until the role name "
+                  f"is fixed ({task['last_error']})")
+        elif task["status"] != "complete":
             print(f"  {task['mode']:<11} {task['country']} {task['query']!r}: next page {task['page']}"
                   + (f" (last error: {task['last_error']})" if task["last_error"] else ""))
     print("Recent runs:")
