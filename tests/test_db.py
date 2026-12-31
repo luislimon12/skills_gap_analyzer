@@ -10,7 +10,17 @@ from sqlalchemy.exc import IntegrityError
 from src.db import jobs_repo, resumes_repo
 from src.db.migrate import upgrade
 from src.db.schema import analyses, jobs, metadata, resume_deletions, resumes
-from tests.helpers import T0, job_id, make_job, statuses, upsert
+from tests.helpers import T0, job_id, make_job, require_test_database, statuses, upsert
+
+
+@pytest.mark.parametrize("name", ["skills_gap", "postgres", "test_skills_gap", ""])
+def test_tests_refuse_to_erase_a_database_not_named_test(name):
+    with pytest.raises(RuntimeError, match="Refusing to erase"):
+        require_test_database(name)
+
+
+def test_tests_accept_a_database_named_test():
+    require_test_database("skills_gap_test")
 
 
 def count_jobs(engine):
@@ -34,7 +44,7 @@ def test_alembic_migration_matches_schema_and_is_idempotent(engine):
         assert migrated == set(table.columns.keys()), table.name
     upgrade(engine)  # second run is a no-op
     with engine.connect() as conn:
-        assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0002"
+        assert conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0003"
 
 
 # -------------------------------------------------------------------- dedup
@@ -186,6 +196,24 @@ def test_link_check_selection_is_capped_and_skips_recently_checked_jobs(engine):
         assert jobs_repo.link_checks_since(conn, T0 - timedelta(hours=1)) == 1
     assert len(due) == 3
     assert job_id(engine, 0) not in {job["id"] for job in due}
+
+
+def test_link_check_starts_with_the_jobs_confirmed_longest_ago(engine):
+    upsert(engine, [make_job("old"), make_job("checked"), make_job("relisted")])
+    with engine.begin() as conn:
+        jobs_repo.mark_checked(conn, job_id(engine, "checked"), now=T0 + timedelta(days=2))
+    upsert(engine, [make_job("relisted"), make_job("new")], now=T0 + timedelta(days=5))
+    with engine.connect() as conn:
+        due = jobs_repo.jobs_due_for_link_check(conn, limit=2, now=T0 + timedelta(days=5))
+    assert [job["external_id"] for job in due] == ["old", "checked"]
+
+
+def test_closed_reason_counts(engine):
+    upsert(engine, [make_job(i) for i in range(4)])
+    with engine.begin() as conn:
+        for index, reason in enumerate(("stale", "stale", "link_dead")):
+            jobs_repo.mark_closed(conn, job_id(engine, index), now=T0, reason=reason)
+        assert jobs_repo.closed_reason_counts(conn) == {"stale": 2, "link_dead": 1}
 
 
 def test_latest_market_stats_per_country(engine):

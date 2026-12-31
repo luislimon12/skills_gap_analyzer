@@ -7,7 +7,7 @@ runbook step.
 ## 1. Decisions still open
 
 - [?] **LoopCV**: adapter stub in `src/sources/loopcv.py`, off by default (`sources.loopcv.enabled` in `config/ingestion.yaml`). App runs on Adzuna alone.
-- [?] **Adzuna plan**: quota, results per page and max page depth are config values marked CONFIRM in `config/ingestion.yaml` (defaults: 250/day, 1,000/week, 2,500/month, 50 per page, 20 pages).
+- [?] **Adzuna plan**: quota, results per page and max page depth are config values marked CONFIRM in `config/ingestion.yaml` (defaults: 48/day, 330/week, 1,500/month, 50 per page, 20 pages).
 - [?] **Resume handling**: implemented both. Default is option (a), skills only (`resumes.store_file: false`). Option (b) encrypts the file with `ENCRYPTION_KEY`.
 - [?] **Home ISP**: manual check (deploy/README.md, Windows section).
 - [?] **Launch scope**: no code impact.
@@ -61,7 +61,7 @@ runbook step.
 - [x] Newest-first (`sort_by=date`, priority order).
 - [x] Slice complete on a short page; switches to incremental mode.
 - [x] `last_seen_at` updated on every fetch.
-- [x] Unseen jobs marked `stale` after a full re-scan (skipped if the scan hit the page-depth limit).
+- [x] Unseen jobs marked `stale` after a full re-scan (if the scan hit the page-depth limit: only jobs posted within the dates it reached, plus any unseen for `max_unseen_days`).
 - [x] `closed` after the stale window.
 - [x] Capped daily link check (404/410 → closed) → `src/worker/link_check.py`.
 - [x] Closed jobs reactivated when they reappear, logged.
@@ -80,7 +80,7 @@ runbook step.
 - [ ] Firewall, RDP/file sharing off, BitLocker, automatic updates, antivirus: manual (OCI volumes are encrypted by default).
 - [x] PDF/DOCX only, checked by file signature, 5 MB cap, macro DOCX rejected → `src/resume/upload_validation.py`.
 - [x] Files that fail to parse are rejected.
-- [x] SQLAlchemy parameterised queries everywhere in the new code (legacy pipeline uses `?` placeholders).
+- [x] SQLAlchemy parameterised queries everywhere in the new code.
 - [x] Keys kept out of code and logs (Adzuna errors redacted, urllib3 debug logging silenced).
 - [x] No resume text or personal details logged; analyses store scores only.
 - [x] Rate limits per IP and per anonymous session on upload and analysis → `src/dashboard/security.py`.
