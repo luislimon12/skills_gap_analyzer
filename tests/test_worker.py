@@ -408,7 +408,8 @@ def test_only_one_worker_can_hold_the_lock(tmp_path):
     with SingleInstanceLock(lock_path):
         with pytest.raises(WorkerAlreadyRunning):
             SingleInstanceLock(lock_path).acquire()
-        assert lock_path.read_text() == str(os.getpid())
+    # Read after release: Windows blocks reading the file while it is locked.
+    assert lock_path.read_text() == str(os.getpid())
     with SingleInstanceLock(lock_path):  # released after the first holder exits
         pass
 

@@ -9,6 +9,14 @@ set -euo pipefail
 : "${AGE_IDENTITY_FILE:?path to the age private key}"
 : "${BACKUP_BUCKET:?BACKUP_BUCKET is not set}"
 TEST_DB="${TEST_DB:-skills_gap_restore_test}"
+# This script deletes TEST_DB, so refuse any name that is not clearly a restore test.
+case "$TEST_DB" in
+  *_restore_test) ;;
+  *)
+    echo "Refusing to run: TEST_DB must end in _restore_test, got '$TEST_DB'." >&2
+    exit 1
+    ;;
+esac
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 umask 077

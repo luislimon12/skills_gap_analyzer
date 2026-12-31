@@ -13,6 +13,15 @@ T0 = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
 PER_PAGE = 2
 
 
+def require_test_database(name: str) -> None:
+    """Refuse to continue unless the database is clearly a test one: the tests erase it."""
+    if not name.endswith("_test"):
+        raise RuntimeError(
+            f"Refusing to erase database {name!r}. TEST_DATABASE_URL must point to a "
+            "database whose name ends in '_test'."
+        )
+
+
 def make_job(external_id, source="adzuna", title="Data Analyst", **kwargs) -> Job:
     kwargs.setdefault("company", "Acme")
     kwargs.setdefault("country", "Canada")

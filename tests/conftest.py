@@ -14,6 +14,7 @@ import requests
 
 from src.db.engine import make_engine
 from src.db.migrate import upgrade
+from tests.helpers import require_test_database
 
 _SCRUBBED_ENV = (
     "ADZUNA_APP_ID", "ADZUNA_APP_KEY", "LOOPCV_API_KEY", "DATABASE_URL", "ENCRYPTION_KEY",
@@ -37,6 +38,8 @@ def engine(tmp_path):
     if url:
         engine = make_engine(url)
         with engine.begin() as conn:
+            # Ask the server, not the URL, which database would be erased.
+            require_test_database(conn.exec_driver_sql("SELECT current_database()").scalar_one())
             conn.exec_driver_sql("DROP SCHEMA public CASCADE")
             conn.exec_driver_sql("CREATE SCHEMA public")
     else:
