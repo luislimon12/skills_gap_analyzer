@@ -24,6 +24,8 @@ DEFAULTS: dict = {
         "loopcv": {"enabled": False},
     },
     "queries": [],
+    "query_countries": {},
+    "title_aliases": {},
     "quota": {
         "daily_requests": 250,
         "weekly_requests": 1000,
@@ -75,6 +77,15 @@ def validate_config(config: dict) -> dict:
     queries = config.get("queries")
     _require(isinstance(queries, list) and all(isinstance(q, str) for q in queries),
              "'queries' must be a list of search terms (one '- \"Data Analyst\"' line each)")
+    _require(all(isinstance(query, str) and isinstance(codes, list) and codes
+                 and all(isinstance(c, str) and c.strip() for c in codes)
+                 for query, codes in config["query_countries"].items()),
+             "'query_countries' must map a search term to a non-empty list of country codes, "
+             "e.g. \"AZ Driver\": [\"ca\"]")
+    aliases = config["title_aliases"]
+    _require(all(isinstance(role, str) and isinstance(names, list) and all(isinstance(n, str) for n in names)
+                 for role, names in aliases.items()),
+             "'title_aliases' must map a search term to a list of titles, e.g. \"Registered Nurse\": [\"RN\"]")
     numbers = {
         "sources.adzuna.results_per_page": adzuna.get("results_per_page"),
         "quota.daily_requests": config["quota"].get("daily_requests"),

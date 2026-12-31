@@ -6,9 +6,14 @@ from datetime import date
 from src.scoring.skill_matcher import Skill, SkillMatcher
 from src.scoring.utils import REQUIREMENT_WEIGHTS, recency_weight
 
+# "Bonus" about a skill ("bonus points for SQL", "Python is a bonus"), not about pay ("annual bonus").
+_SKILL_BONUS = (
+    r"\bbonus(?=\s*(?::|points?\b|if\b|skills?\b|qualifications?\b))"
+    r"|\b(?:is|are|be|as|considered)\s+an?\s+(?:big\s+|huge\s+|major\s+|nice\s+|definite\s+)?bonus\b"
+)
 _PREFERRED_CUES = re.compile(
-    r"\b(preferred|preferably|nice to have|bonus|desirable|a plus|an asset|"
-    r"would be advantageous|optional)\b",
+    r"\b(preferred|preferably|nice[- ]to[- ]have|desirable|a plus|an asset|"
+    r"would be advantageous|optional)\b|" + _SKILL_BONUS,
     re.IGNORECASE,
 )
 _REQUIRED_HEADER_CUES = re.compile(
@@ -17,10 +22,12 @@ _REQUIRED_HEADER_CUES = re.compile(
     re.IGNORECASE,
 )
 _PREFERRED_HEADER_CUES = re.compile(
-    r"\b(preferred|nice to have|bonus|desired|additional qualifications|"
-    r"good to have)\b",
+    r"\b(preferred|nice[- ]to[- ]have|desired|additional qualifications|"
+    r"good to have)\b|" + _SKILL_BONUS,
     re.IGNORECASE,
 )
+# A sentence ends at . ! ? or ; followed by a space, except after short forms like "e.g.".
+_SENTENCE_END = re.compile(r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\betc\.)(?<!\bincl\.)(?<=[.!?;])\s+", re.IGNORECASE)
 
 
 def wilson_interval(successes: int, trials: int, z: float = 1.96) -> tuple[float, float]:
@@ -67,7 +74,11 @@ def _posting_text(posting: dict) -> str:
 
 
 def _posting_skill_weights(posting: dict, matcher: SkillMatcher) -> dict[str, tuple[Skill, float]]:
-    """Match a posting and infer preferred-only mentions from nearby headings/text."""
+    """Match a posting and infer preferred-only mentions from nearby headings/text.
+
+    Wording such as "an asset" counts for its own sentence only: Adzuna excerpts are
+    one long line, so a line can hold the whole ad.
+    """
     requirement_by_skill: dict[str, float] = {}
     global_level = str(posting.get("requirement_level") or "").casefold()
     section_weight = REQUIREMENT_WEIGHTS.get(global_level, REQUIREMENT_WEIGHTS["required"])
@@ -76,21 +87,21 @@ def _posting_skill_weights(posting: dict, matcher: SkillMatcher) -> dict[str, tu
         stripped = line.strip()
         if not stripped:
             continue
-        preferred_header = _PREFERRED_HEADER_CUES.search(stripped)
-        required_header = _REQUIRED_HEADER_CUES.search(stripped)
-        if preferred_header and len(stripped.split()) <= 12:
-            section_weight = REQUIREMENT_WEIGHTS["preferred"]
-        elif required_header and len(stripped.split()) <= 12:
-            section_weight = REQUIREMENT_WEIGHTS["required"]
+        sentences = _SENTENCE_END.split(stripped)
+        # A heading is one short sentence. In a longer line the cue covers its own sentence only.
+        if len(sentences) == 1 and len(stripped.split()) <= 12:
+            if _PREFERRED_HEADER_CUES.search(stripped):
+                section_weight = REQUIREMENT_WEIGHTS["preferred"]
+            elif _REQUIRED_HEADER_CUES.search(stripped):
+                section_weight = REQUIREMENT_WEIGHTS["required"]
 
-        line_weight = (
-            REQUIREMENT_WEIGHTS["preferred"]
-            if _PREFERRED_CUES.search(stripped) or section_weight == REQUIREMENT_WEIGHTS["preferred"]
-            else REQUIREMENT_WEIGHTS["required"]
-        )
-        for skill in matcher.match(stripped):
-            key = skill.name.casefold()
-            requirement_by_skill[key] = max(requirement_by_skill.get(key, 0.0), line_weight)
+        for sentence in sentences:
+            sentence_weight = (
+                REQUIREMENT_WEIGHTS["preferred"] if _PREFERRED_CUES.search(sentence) else section_weight
+            )
+            for skill in matcher.match(sentence):
+                key = skill.name.casefold()
+                requirement_by_skill[key] = max(requirement_by_skill.get(key, 0.0), sentence_weight)
 
     for skill in matcher.match(posting.get("title") or ""):
         requirement_by_skill[skill.name.casefold()] = max(

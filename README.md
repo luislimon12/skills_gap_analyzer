@@ -74,9 +74,15 @@ Each cycle loads pending work, queries the source, normalises and upserts the
 results, and writes a `fetch_runs` row (the ingestion audit log). Settings are
 in [`config/ingestion.yaml`](config/ingestion.yaml):
 
-- **Slices**: one per country and search term, highest value first. Each is
+- **Slices**: one per country and search term, highest value first. `query_countries`
+  limits a term to some countries ("AZ Driver" is Canada only). Each slice is
   backfilled newest-first, page by page, and marked complete when a page comes
   back short. Completed slices switch to incremental mode (new postings only).
+- **Job titles**: an ad is kept when its title names the searched role or one of the
+  other names under `title_aliases` in `config/ingestion.yaml` ("RN" for
+  "Registered Nurse"). Plurals and word order do not matter.
+- **Rejected searches**: if Adzuna refuses one search or page (HTTP 400 or 404), the
+  worker logs it and carries on with the other searches.
 - **Request budget**: the worker stops before the daily, weekly or monthly
   quota is used up. Backfill gets about 70% of the daily quota; the rest is for
   hourly updates and retries. Each run logs where backfill stopped.
