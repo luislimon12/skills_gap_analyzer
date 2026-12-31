@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 import yaml
@@ -14,7 +14,7 @@ from src.db import resumes_repo
 from src.db.engine import make_engine
 from src.db.migrate import upgrade
 from src.db.runs_repo import all_tasks, recent_runs
-from src.db.schema import api_requests, backfill_tasks, market_stats
+from src.db.schema import api_requests, backfill_tasks, job_queries, jobs, market_stats
 from src.sources.base import SearchCriteria, SourceError
 from src.sources.fallback import FallbackSource
 from src.worker import __main__ as worker_cli
@@ -218,14 +218,123 @@ def test_failed_incremental_page_keeps_the_checkpoint(engine):
     assert tasks(engine)[0]["last_incremental_at"] == before
 
 
-def test_scan_cut_short_by_page_depth_never_marks_jobs_stale(engine):
-    cfg = worker_config(backfill={"max_pages_per_slice": 1})
-    pages = {QUERY: pages_of(1, 2, 3, 4)}
+def dated_pages(**days):
+    """Pages of jobs, newest first: ``j1=20`` is job "j1" posted on 20 October 2026."""
+    items = [make_job(name, source="fake", posted_date=date(2026, 10, day))
+             for name, day in sorted(days.items(), key=lambda item: -item[1])]
+    return [items[i:i + 2] for i in range(0, len(items), 2)]
+
+
+CAPPED = {"backfill": {"max_pages_per_slice": 2}, "incremental": {"max_pages": 1}}
+
+
+def test_capped_scan_removes_missing_jobs_only_within_the_dates_it_reached(engine):
+    cfg = worker_config(**CAPPED)
+    pages = {QUERY: dated_pages(a=20, b=19, c=18, d=17)}
     source = FakeSource(pages)
     run(engine, source, T0, cfg)
-    pages[QUERY] = pages_of(3, 4)
-    for hours in (25, 50, 75):
-        assert run(engine, source, T0 + timedelta(hours=hours), cfg).marked_stale == 0
+    pages[QUERY] = dated_pages(a=20, c=18, d=17, e=16)  # b is removed
+    assert run(engine, source, T0 + timedelta(hours=25), cfg).marked_stale == 0  # one miss could be a page shift
+    pages[QUERY] = dated_pages(new=21, a=20, c=18, d=17, e=16)  # e is still live, but now out of reach
+    assert run(engine, source, T0 + timedelta(hours=50), cfg).marked_stale == 1
+    assert run(engine, source, T0 + timedelta(hours=75), cfg).marked_stale == 0
+    assert statuses(engine) == {"a": "active", "b": "stale", "c": "active", "d": "active",
+                                "e": "active", "new": "active"}
+    run(engine, source, T0 + timedelta(days=6), cfg)
+    assert statuses(engine)["b"] == "closed"
+
+
+def test_job_missed_once_after_a_shallower_scan_stays_active(engine):
+    """The scan before this one never reached the job, so this is its first real miss."""
+    pages = {QUERY: dated_pages(a=20, b=19, c=18, d=17)}
+    source = FakeSource(pages)
+    run(engine, source, T0)
+    run(engine, source, T0 + timedelta(hours=25),
+        worker_config(backfill={"max_pages_per_slice": 1}, incremental={"max_pages": 1}))
+    pages[QUERY] = dated_pages(a=20, b=19, c=18)  # d is missing
+    assert run(engine, source, T0 + timedelta(hours=50)).marked_stale == 0
+    assert run(engine, source, T0 + timedelta(hours=75)).marked_stale == 1
+
+
+def test_jobs_beyond_a_capped_scan_go_stale_after_max_unseen_days(engine):
+    cfg = worker_config(**CAPPED, lifecycle={"max_unseen_days": 10})
+    pages = {QUERY: dated_pages(a=20, old=5)}
+    source = FakeSource(pages)
+    run(engine, source, T0, cfg)
+    pages[QUERY] = dated_pages(a=20, b=19, c=18, d=17, old=5)
+    for day in (2, 4, 9):
+        assert run(engine, source, T0 + timedelta(days=day), cfg).marked_stale == 0
+    assert run(engine, source, T0 + timedelta(days=11), cfg).marked_stale == 1
+    assert statuses(engine)["old"] == "stale"
+
+
+def test_max_unseen_days_zero_never_removes_unreachable_jobs(engine):
+    cfg = worker_config(**CAPPED, lifecycle={"max_unseen_days": 0})
+    pages = {QUERY: dated_pages(a=20, old=5)}
+    source = FakeSource(pages)
+    run(engine, source, T0, cfg)
+    pages[QUERY] = dated_pages(a=20, b=19, c=18, d=17, old=5)
+    for day in (40, 80):
+        assert run(engine, source, T0 + timedelta(days=day), cfg).marked_stale == 0
+
+
+def test_source_that_stops_serving_deep_pages_does_not_remove_live_jobs(engine):
+    """An empty page while the total says more exist is a cut-off, not the end of the results."""
+    class CutOff(FakeSource):
+        cut = False
+
+        def fetch(self, criteria):
+            result = super().fetch(criteria)
+            if self.cut and criteria.page > 1:
+                result.jobs, result.page_size = [], 0
+            return result
+
+    source = CutOff({QUERY: dated_pages(a=20, b=19, c=18, d=17, e=16, f=15, g=14)})
+    run(engine, source, T0)
+    source.cut = True
+    for day in (2, 4, 6):
+        assert run(engine, source, T0 + timedelta(days=day)).marked_stale == 0
+
+
+def test_an_outage_removes_nothing_until_scans_work_again(engine):
+    cfg = worker_config(retry={"attempts": 1})
+    pages = {QUERY: pages_of(1, 2, 3)}
+    run(engine, FakeSource(pages), T0, cfg)
+    down = FlakySource(pages, failures=99)
+    for day in (20, 40):
+        run(engine, down, T0 + timedelta(days=day), cfg)
+        assert set(statuses(engine).values()) == {"active"}
+    run(engine, FakeSource(pages), T0 + timedelta(days=41), cfg)
+    assert set(statuses(engine).values()) == {"active"}
+
+
+def test_jobs_of_a_search_removed_from_the_config_are_retired(engine):
+    both = worker_config(queries=["Data Analyst", "Electrician"])
+    source = FakeSource({QUERY: pages_of(1), ("ca", "Electrician"): [[
+        make_job(1, source="fake"), make_job(9, source="fake", title="Electrician")]]})
+    run(engine, source, T0, both)
+    only_analyst = worker_config()
+    assert run(engine, source, T0 + timedelta(days=5), only_analyst).marked_stale == 0
+    assert run(engine, source, T0 + timedelta(days=15), only_analyst).marked_stale == 1
+    assert run(engine, source, T0 + timedelta(days=18), only_analyst).closed == 1
+    assert statuses(engine) == {"1": "active", "9": "closed"}
+
+
+def test_housekeeping_deletes_long_closed_jobs_and_their_search_links(engine, tmp_path):
+    source = FakeSource({QUERY: pages_of(1, 2, 3)})
+    run(engine, source, T0)
+    http = FakeHttp({"https://example.test/1": 404, "https://example.test/2": 404})
+    run_link_check(engine, link_cfg(), T0, session=http, sleep=lambda s: None, resolver=PUBLIC)
+    source.pages[QUERY] = pages_of(2, 3)  # the feed still repeats dead job 2
+    run(engine, source, T0 + timedelta(days=29))
+    cfg = worker_config(resumes={"storage_dir": str(tmp_path)}, raw_responses={"dir": str(tmp_path / "raw")})
+    assert run_housekeeping(engine, cfg, now=T0 + timedelta(days=29))["jobs_deleted"] == 0
+    keep = worker_config(lifecycle={"delete_closed_after_days": 0}, resumes={"storage_dir": str(tmp_path)},
+                         raw_responses={"dir": str(tmp_path / "raw")})
+    assert run_housekeeping(engine, keep, now=T0 + timedelta(days=31))["jobs_deleted"] == 0
+    assert run_housekeeping(engine, cfg, now=T0 + timedelta(days=31))["jobs_deleted"] == 1
+    assert statuses(engine) == {"2": "closed", "3": "active"}
+    assert count(engine, jobs) == count(engine, job_queries) == 2
 
 
 # ----------------------------------------------------------- errors, retries
@@ -438,7 +547,8 @@ def test_config_loader_defaults_fallback_roles_and_validation(tmp_path):
     assert load_ingestion_config()["queries"][0] == "Data Analyst"  # the checked-in config is valid
 
     for bad in ({"queries": "Data Analyst"}, {"sources": None}, {"quota": {"daily_requests": "lots"}},
-                {"sources": {"adzuna": {"countries": []}}}):
+                {"sources": {"adzuna": {"countries": []}}}, {"lifecycle": {"max_unseen_days": -1}},
+                {"lifecycle": {"delete_closed_after_days": "never"}}):
         ingestion.write_text(yaml.safe_dump(bad), encoding="utf-8")
         with pytest.raises(ConfigError):
             load_ingestion_config(ingestion, settings)

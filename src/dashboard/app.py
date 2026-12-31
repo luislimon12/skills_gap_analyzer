@@ -11,6 +11,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
+from src.common.geography import normalize_geography  # noqa: E402
 from src.dashboard.components.select_role import render_role_selector  # noqa: E402
 from src.dashboard.components.show_baseline import render_onet_baseline  # noqa: E402
 from src.dashboard.components.show_phrases import render_discovered_phrases  # noqa: E402
@@ -34,7 +35,6 @@ from src.dashboard.utils import (  # noqa: E402
     settings_engine,
 )
 from src.db.resumes_repo import save_analysis  # noqa: E402
-from src.pipeline.geography import normalize_geography  # noqa: E402
 from src.scoring.analyze import analyze_role  # noqa: E402
 from src.scoring.job_level import LEVEL_LABELS, LEVELS, UNKNOWN  # noqa: E402
 from src.scoring.onet_baseline import occupation_choices, occupation_codes_for_role, onet_baseline  # noqa: E402
@@ -414,17 +414,9 @@ with st.expander(f"Browse the {len(postings)} listed postings"):
 
 if postings:
     if any(posting["is_truncated"] for posting in postings):
-        limited_sources = {
-            posting["source"] for posting in postings if posting["is_truncated"]
-        }
-        limitations = []
-        if "adzuna" in limited_sources:
-            limitations.append("Adzuna returns description excerpts")
-        if "canada_job_bank" in limited_sources:
-            limitations.append("the monthly Job Bank CSV has structured fields but no full descriptions")
         st.caption(
-            f"{'; '.join(limitations)}. Skills mentioned only in missing description text "
-            "may not be detected, so demand from those sources is a lower bound."
+            "Adzuna returns description excerpts. Skills mentioned only in missing description text "
+            "may not be detected, so demand from those postings is a lower bound."
         )
 
 st.subheader("Matching occupation")

@@ -4,8 +4,8 @@ Order inside a cycle:
   1. Completed slices due for their daily full re-scan are queued again.
   2. Incremental updates: newest postings for completed slices (spread over the day).
   3. Initial backfill, then re-scans, page by page until the backfill budget runs out.
-  4. Lifecycle: stale jobs past the configured window are closed.
-Housekeeping (link check, resume deletion, raw-response pruning, disk check)
+  4. Lifecycle: jobs of dropped searches go stale; stale jobs past the configured window are closed.
+Housekeeping (link check, deletion of long-closed jobs, resume deletion, raw-response pruning, disk check)
 runs separately in ``run_housekeeping`` so it still happens if fetching fails.
 
 Every outbound request, retries included, is checked against the budget and
@@ -26,9 +26,9 @@ from typing import Callable
 
 from sqlalchemy.engine import Engine
 
+from src.common.titles import title_matches_role
 from src.db import jobs_repo, resumes_repo, runs_repo
 from src.db.engine import as_utc, utcnow
-from src.pipeline.normalize import title_matches_role
 from src.sources import build_source
 from src.sources.base import FetchResult, JobSource, QuotaExceededError, SearchCriteria, SourceError
 from src.worker.alerts import check_disk_space, send_alert
@@ -309,7 +309,8 @@ class Cycle:
                 short_page = result.page_size < self.per_page
                 hit_depth = page >= max_depth
                 if short_page or hit_depth:
-                    self._complete_slice(task, scan_started, complete_scan=short_page)
+                    self._complete_slice(task, scan_started, result,
+                                         complete_scan=self._reached_the_end(result, page))
                     break
                 page += 1
                 with self.engine.begin() as conn:
@@ -317,25 +318,44 @@ class Cycle:
                 self.sleep(self.delay)
             self.sleep(self.delay)
 
-    def _complete_slice(self, task: dict, scan_started: datetime, *, complete_scan: bool) -> None:
+    def _reached_the_end(self, result: FetchResult, page: int) -> bool:
+        """Whether this page ends the results, rather than the page limit or the source cutting them off."""
+        if result.page_size >= self.per_page:
+            return False
+        fetched = (page - 1) * self.per_page + result.page_size
+        # A source that stops serving deep pages also returns a short page, but its
+        # total says there is more. One page of slack: totals move during a scan.
+        return result.total_available is None or result.total_available - fetched <= self.per_page
+
+    def _unseen_before(self) -> datetime | None:
+        days = int(self.config["lifecycle"].get("max_unseen_days") or 0)
+        return self.now - timedelta(days=days) if days else None
+
+    def _complete_slice(self, task: dict, scan_started: datetime, last_page: FetchResult, *,
+                        complete_scan: bool) -> None:
         previous = as_utc(task["previous_scan_started_at"])
+        horizon = None
+        if not complete_scan:
+            # Newest first: every job posted after the last page's dates was on an earlier
+            # page. The last page's newest date is the safe choice if the order isn't exact.
+            horizon = max((job.posted_date for job in last_page.jobs if job.posted_date),
+                          default=self.now.date())
+            log.info("Slice %s '%s' has more results than one scan can fetch; it covered jobs posted after %s",
+                     task["country"], task["query"], horizon)
         with self.engine.begin() as conn:
             marked = 0
-            if not complete_scan:
-                log.warning(
-                    "Slice %s '%s' has more pages than max_pages_per_slice; stale marking skipped. "
-                    "Narrow the time window or the search term.", task["country"], task["query"],
-                )
-            elif previous is not None:
-                # Unseen in this scan *and* the previous one: see mark_unseen_stale.
+            if previous is not None:
+                # Unseen in this scan *and* the previous one, so only what both covered counts.
+                horizons = [day for day in (horizon, task["previous_scan_horizon"]) if day is not None]
                 marked = jobs_repo.mark_unseen_stale(
                     conn, country_code=task["country"], query=task["query"],
-                    scan_started_at=scan_started, previous_scan_started_at=previous, now=self.now,
+                    scan_started_at=scan_started, previous_scan_started_at=previous,
+                    horizon=max(horizons, default=None), unseen_before=self._unseen_before(), now=self.now,
                 )
             runs_repo.update_task(
                 conn, task["id"], status="complete", mode="incremental", page=1,
                 scan_started_at=None, last_full_scan_at=self.now, last_incremental_at=self.now,
-                previous_scan_started_at=scan_started if complete_scan else task["previous_scan_started_at"],
+                previous_scan_started_at=scan_started, previous_scan_horizon=horizon,
                 last_run_at=self.now, last_error=None,
             )
         self.summary.marked_stale += marked
@@ -344,7 +364,12 @@ class Cycle:
 
     def close_stale(self) -> None:
         days = int(self.config["lifecycle"].get("stale_days_before_closed", 3))
+        unseen_before = self._unseen_before()
         with self.engine.begin() as conn:
+            if unseen_before is not None:
+                tracked = [(item["country"], item["query"]) for item in self.slices()]
+                self.summary.marked_stale += jobs_repo.mark_untracked_stale(
+                    conn, tracked=tracked, unseen_before=unseen_before, now=self.now)
             self.summary.closed += jobs_repo.close_stale_jobs(conn, stale_days=days, now=self.now)
 
     # ---------------------------------------------------------------- run
@@ -431,6 +456,18 @@ def cleanup_resumes(engine: Engine, config: dict, now: datetime | None = None) -
     return deleted
 
 
+def delete_closed_jobs(engine: Engine, config: dict, now: datetime | None = None) -> int:
+    """Delete jobs closed longer than lifecycle.delete_closed_after_days (0 keeps them forever)."""
+    days = int(config["lifecycle"].get("delete_closed_after_days") or 0)
+    if not days:
+        return 0
+    with engine.begin() as conn:
+        deleted = jobs_repo.delete_closed_jobs(conn, closed_days=days, now=now)
+    if deleted:
+        log.info("Deleted %d job(s) closed for %d days or more", deleted, days)
+    return deleted
+
+
 def run_housekeeping(engine: Engine, config: dict, *, now: datetime | None = None,
                      link_session=None, sleep=time.sleep, resolver=None) -> dict:
     now = now or utcnow()
@@ -443,6 +480,7 @@ def run_housekeeping(engine: Engine, config: dict, *, now: datetime | None = Non
         )),
         ("link_check", lambda: run_link_check(engine, config, now, session=link_session, sleep=sleep,
                                               resolver=resolver)),
+        ("jobs_deleted", lambda: delete_closed_jobs(engine, config, now)),
     )
     for name, step in steps:
         try:

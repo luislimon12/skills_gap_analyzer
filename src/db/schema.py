@@ -123,6 +123,9 @@ backfill_tasks = Table(
     # Start of the previous completed full scan. A job is only marked stale when
     # it was missed by two consecutive full scans (results can shift between pages).
     Column("previous_scan_started_at", DateTime(timezone=True)),
+    # How far back that scan reached: it listed every job posted after this date.
+    # NULL = it reached the end of the results, so it covered the whole slice.
+    Column("previous_scan_horizon", Date),
     Column("last_run_at", DateTime(timezone=True)),
     Column("last_full_scan_at", DateTime(timezone=True)),
     Column("last_incremental_at", DateTime(timezone=True)),

@@ -1,4 +1,4 @@
-# Role 1 - pipeline and ingestion worker
+# Role 1 - ingestion worker
 requests
 python-dotenv
 
@@ -15,9 +15,7 @@ pdfplumber
 python-docx
 
 # Role 3 - scoring
-spacy
 scikit-learn
-statsmodels
 
 # Role 4 - dashboard
 streamlit>=1.40
