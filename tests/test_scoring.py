@@ -1,10 +1,9 @@
-"""Offline scoring tests using representative Adzuna/Greenhouse response samples."""
+"""Offline scoring tests using a small sample of excerpt and full-text postings."""
 
 from datetime import date
 
 import pytest
 
-from src.pipeline.normalize import normalize_adzuna, normalize_greenhouse
 from src.scoring.analyze import analyze_role
 from src.scoring.demand_scorer import demand_profile, demand_score, wilson_interval
 from src.scoring.fit_scorer import fit_score
@@ -15,58 +14,23 @@ from src.scoring.utils import recency_weight
 
 AS_OF = date(2026, 9, 30)
 
-ADZUNA_SAMPLE = {
-    "results": [
-        {
-            "id": "sample-a1",
-            "title": "Senior Data Analyst",
-            "company": {"display_name": "Northwind Analytics"},
-            "location": {"display_name": "Toronto, Ontario"},
-            "created": "2026-09-20T09:00:00Z",
-            "redirect_url": "https://example.test/jobs/sample-a1",
-            "description": (
-                "Requirements:\nPython and SQL.\n"
-                "Nice to have:\nTableau and JavaScript."
-            ),
-        },
-    ],
-}
-
-GREENHOUSE_SAMPLE = {
-    "jobs": [
-        {
-            "id": 2001,
-            "title": "Data Analyst, Reporting",
-            "company_name": "Contoso",
-            "location": {"name": "Remote"},
-            "first_published": "2026-08-20T10:00:00Z",
-            "absolute_url": "https://example.test/jobs/2001",
-            "content": (
-                "&lt;p&gt;Requirements&lt;/p&gt;"
-                "&lt;ul&gt;&lt;li&gt;Python and SQL&lt;/li&gt;&lt;/ul&gt;"
-                "&lt;p&gt;Nice to have&lt;/p&gt;"
-                "&lt;ul&gt;&lt;li&gt;Tableau and Microsoft Excel&lt;/li&gt;&lt;/ul&gt;"
-            ),
-        },
-        {
-            "id": 2002,
-            "title": "Data Analyst, Operations",
-            "company_name": "Fabrikam",
-            "location": {"name": "Ottawa"},
-            "first_published": "2026-05-20T10:00:00Z",
-            "absolute_url": "https://example.test/jobs/2002",
-            "content": (
-                "<p>Requirements</p><ul><li>Python and Microsoft Excel</li></ul>"
-                "<p>Preferred qualifications</p><ul><li>Power BI</li></ul>"
-            ),
-        },
-    ],
-}
-
-SAMPLE_POSTINGS = (
-    normalize_adzuna(ADZUNA_SAMPLE, "Data Analyst")
-    + normalize_greenhouse(GREENHOUSE_SAMPLE, "sample-board", "Data Analyst")
-)
+SAMPLE_POSTINGS = [
+    {
+        "source": "adzuna", "source_id": "sample-a1", "title": "Senior Data Analyst", "company": "Northwind Analytics", "location": "Toronto, Ontario",
+        "posted_date": "2026-09-20", "url": "https://example.test/jobs/sample-a1", "is_truncated": True,
+        "full_text": "Requirements:\nPython and SQL.\nNice to have:\nTableau and JavaScript.",
+    },
+    {
+        "source": "other", "source_id": "2001", "title": "Data Analyst, Reporting", "company": "Contoso", "location": "Remote",
+        "posted_date": "2026-08-20", "url": "https://example.test/jobs/2001", "is_truncated": False,
+        "full_text": "Requirements\n\n- Python and SQL\n\nNice to have\n\n- Tableau and Microsoft Excel",
+    },
+    {
+        "source": "other", "source_id": "2002", "title": "Data Analyst, Operations", "company": "Fabrikam", "location": "Ottawa",
+        "posted_date": "2026-05-20", "url": "https://example.test/jobs/2002", "is_truncated": False,
+        "full_text": "Requirements\n\n- Python and Microsoft Excel\n\nPreferred qualifications\n\n- Power BI",
+    },
+]
 
 SAMPLE_RESUME = """Jordan Lee
 
@@ -119,7 +83,7 @@ def test_wilson_interval_handles_small_samples_and_empty_samples():
         wilson_interval(11, 10)
 
 
-def test_demand_profile_uses_sample_shaped_adzuna_and_greenhouse_postings():
+def test_demand_profile_uses_excerpt_and_full_text_postings():
     profile = {row["skill"]: row for row in demand_profile(SAMPLE_POSTINGS, as_of=AS_OF)}
 
     assert len(SAMPLE_POSTINGS) == 3

@@ -7,7 +7,7 @@ runbook step.
 ## 1. Decisions still open
 
 - [?] **LoopCV**: adapter stub in `src/sources/loopcv.py`, off by default (`sources.loopcv.enabled` in `config/ingestion.yaml`). App runs on Adzuna alone.
-- [?] **Adzuna plan**: quota, results per page and max page depth are config values marked CONFIRM in `config/ingestion.yaml` (defaults: 80/day, 1,000/week, 2,500/month, 50 per page, 20 pages).
+- [?] **Adzuna plan**: quota, results per page and max page depth are config values marked CONFIRM in `config/ingestion.yaml` (defaults: 48/day, 330/week, 1,500/month, 50 per page, 20 pages).
 - [?] **Resume handling**: implemented both. Default is option (a), skills only (`resumes.store_file: false`). Option (b) encrypts the file with `ENCRYPTION_KEY`.
 - [?] **Home ISP**: manual check (deploy/README.md, Windows section).
 - [?] **Launch scope**: no code impact.

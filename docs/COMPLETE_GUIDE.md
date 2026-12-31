@@ -24,7 +24,7 @@ status: pre-launch
 > - **Any job:** roles are matched to O\*NET occupations through ~**61,000** job titles (tech, healthcare, trades, retail, logistics, office, and more).
 > - **Output:** role fit %, ranked skill gaps with confidence intervals, salary context, recurring requirements the taxonomy misses, and an occupation baseline of tools and technologies.
 > - **Privacy:** resumes are stored as extracted skills only and deleted after 30 days (or on "Delete my resume").
-> - **Quality:** 144 offline tests, run in GitHub Actions on SQLite and PostgreSQL. No API keys or network needed.
+> - **Quality:** offline tests, run in GitHub Actions on SQLite and PostgreSQL. No API keys or network needed.
 
 Related notes: [[PRODUCTION_PLAN_STATUS]] · [[CHANGES_job_level]] · older prototype notes in `docs/archive/`
 
@@ -267,7 +267,7 @@ mindmap
     migrations
       Alembic versions
     tests
-      144 offline tests
+      offline pytest suite
     docs
       this guide
 ```
@@ -332,7 +332,7 @@ skills_gap_analyzer/
 │   ├── scoring/                 # skill_matcher, demand/priority/fit scorers, analyze, onet_baseline,
 │   │                            # phrase_discovery, text_similarity, taxonomy/
 │   └── dashboard/               # app.py, components/, security.py, utils.py, pages/1_Privacy_Policy.py
-└── tests/                       # test_analysis, test_db, test_job_level, test_sources, test_web, test_worker
+└── tests/                       # offline pytest suite, one file per area
 ```
 
 ---
@@ -672,16 +672,16 @@ erDiagram
 
 ## 10. Tests
 
-```mermaid
-pie showData
-    title 144 tests by file
-    "test_job_level: intern to senior classification" : 53
-    "test_worker: cycle, budget, backfill, retries, link check, lock, alerts, CLI" : 30
-    "test_db: schema, migrations, job lifecycle, resume retention, encryption" : 20
-    "test_web: dashboard, uploads, rate limits, privacy page, job level filter" : 18
-    "test_sources: Adzuna adapter, fallback rule" : 16
-    "test_analysis: resume parsing, matcher, scoring, end to end" : 7
-```
+| File | Covers |
+|---|---|
+| `test_worker` | Cycle, budget, backfill, retries, link check, closing and deleting postings, lock, alerts, CLI |
+| `test_db` | Schema, migrations, job lifecycle, resume retention, encryption |
+| `test_sources` | Adzuna adapter, fallback rule |
+| `test_common` | Text cleaning, job title filter, country and province lookup |
+| `test_resume` | PDF, DOCX and TXT parsing, sections, experience dates |
+| `test_taxonomy`, `test_scoring`, `test_analysis` | Skill matching, demand, gap and fit scores, end to end |
+| `test_job_level` | Intern to senior classification |
+| `test_dashboard`, `test_web` | Dashboard helpers, uploads, rate limits, privacy page, job level filter |
 
 Nothing calls a real API: `tests/conftest.py` blocks HTTP and removes API keys, and the Adzuna adapter is tested against a recorded response.
 
@@ -764,5 +764,5 @@ GitHub Actions runs both on every push.
 | **Original prototype** | Adzuna/Greenhouse/Lever pipeline, PDF/DOCX parsing, 43-skill starter taxonomy, demand, GapScore, FitScore, Streamlit dashboard, 50 tests. Blocked on Lightcast |
 | **Completion** | Lightcast replaced by curated (~255) plus O\*NET taxonomy, case-sensitive terms, O\*NET baseline, Adzuna salary and market snapshots, API-key redaction, custom roles, demand chart, CSV export, 83 tests |
 | **All jobs** | `general_skills.csv` (~240 non-tech and Canadian certs), O\*NET for all 1,016 occupations, tools baseline, automatic role to occupation matching (~61k titles), recurring-phrase discovery, plural tolerance, fast token-indexed matcher, 145 tests |
-| **Production (v2)** | Hourly ingestion worker with request budget, backfill, retries, stale/closed lifecycle and link check. `JobSource` adapters (Adzuna live, LoopCV stub, fallback rule). SQLAlchemy + Alembic database (SQLite or PostgreSQL). Dashboard reads the database only (fetch button removed). Resume privacy: file checks, rate limits, skills-only storage, 30-day deletion, privacy page. Deployment runbook, encrypted backups, CI on SQLite and PostgreSQL. Old pipeline tests replaced by 90 new ones. Legacy pipeline kept for experiments |
+| **Production (v2)** | Hourly ingestion worker with request budget, backfill, retries, stale/closed lifecycle and link check. `JobSource` adapters (Adzuna live, LoopCV stub, fallback rule). SQLAlchemy + Alembic database (SQLite or PostgreSQL). Dashboard reads the database only (fetch button removed). Resume privacy: file checks, rate limits, skills-only storage, 30-day deletion, privacy page. Deployment runbook, encrypted backups, CI on SQLite and PostgreSQL. Old pipeline tests replaced by 90 new ones. Legacy pipeline kept for experiments, later removed |
 | **Cleanup** | Prototype multi-source pull (`src/pipeline/`) and the unused spaCy and statsmodels dependencies removed. Guide moved to `docs/COMPLETE_GUIDE.md`; prototype notes and diagrams moved to `docs/archive/` |
